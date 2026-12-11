@@ -103,6 +103,44 @@ internal sealed class MentorTurnContext
         _confirmed.Clear();
         _gated.Clear();
         _notOffered.Clear();
+        _answerers.Clear();
+        RefusalCode = null;
+        RefusalText = null;
+    }
+
+    /// <summary>
+    /// Story 1850 — why this turn was refused before the model, as a code a client can read (<c>assistant.off</c>);
+    /// <see langword="null"/> for a turn that ran. The SSE <c>error</c> frame carries it.
+    /// </summary>
+    internal string? RefusalCode { get; set; }
+
+    /// <summary>Story 1850 — the words of that refusal, as the widget shows them: an A2A caller gets them in the failed task.</summary>
+    internal string? RefusalText { get; set; }
+
+    /// <summary>Story 1942 — the agents announced in this turn, by kind, team and name.</summary>
+    private readonly ConcurrentDictionary<string, byte> _answerers = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The coordinator's name, set when the session builds it: the name of a turn it answers alone.</summary>
+    internal string? CoordinatorName { get; set; }
+
+    /// <summary>
+    /// Story 1942 — raises <see cref="IMentorStateService.OnAgentAnswering"/> for <paramref name="answerer"/>, once in
+    /// the turn: two pieces of text from the same agent are one answer.
+    /// </summary>
+    internal void AnnounceAnswerer(IMentorStateService state, MentorAnswerer answerer)
+    {
+        if (_answerers.TryAdd($"{answerer.Kind}|{answerer.Team}|{answerer.Name}", 0))
+            state.NotifyAgentAnswering(answerer);
+    }
+
+    /// <summary>
+    /// Story 1942 — before the coordinator's first text: the coordinator answers, if no other agent answered before
+    /// in this turn. A turn that delegated says who answered, not that the coordinator wrote the reply.
+    /// </summary>
+    internal void AnnounceCoordinator(IMentorStateService state)
+    {
+        if (_answerers.IsEmpty && CoordinatorName is { Length: > 0 } name)
+            AnnounceAnswerer(state, new MentorAnswerer(MentorAnswererKind.Coordinator, name));
     }
 
     /// <summary>

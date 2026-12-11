@@ -158,6 +158,7 @@ you compose the parts on your own pages instead of taking the whole widget.
 |---|---|---|
 | `CardTemplate` | `RenderFragment<MentorCard>?` | Optional custom renderer for generative-UI cards. Not supplied → `MentorCardView` is used. Match on `card.Kind` and fall back to the built-in renderer for kinds you do not handle |
 | `Language` | `MentorLanguage?` | This widget's language: its texts, voice and onboarding tour, and the language of every turn it sends. Not supplied → the application's `Language`, through the `MentorLocalizer` from DI. See *A language per page* in the MentorAgent README |
+| `WelcomeMessage` | `string?` | This page's greeting, shown while the conversation is empty, in place of the application's `WelcomeMessage`. Rendered as **HTML**, not encoded, so it can carry a link: pass only text you wrote. Not supplied or blank → the application's, and without one the widget's own greeting in the widget's language. Set it with `Language` to greet each language in its own words |
 
 ```razor
 @* A MentorCardView inside the template needs no OnAction: ChatWidget cascades its own
@@ -673,8 +674,8 @@ and the package version as the `?v=` (`ChatWidget` adds the commit; a link you w
 version), in `App.razor` (Blazor Server / Web App) or `index.html`:
 
 ```html
-<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.5.0" rel="stylesheet" />
-<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.5.0"></script>
+<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.6.0" rel="stylesheet" />
+<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.6.0"></script>
 ```
 
 The script can safely load a second time on a page where `ChatWidget` also renders: the later tag
@@ -786,9 +787,9 @@ package — the WASM build will not fail at compile time, it will fail at runtim
 ## Requirements
 
 - .NET 10.0 or later
-- `Microsoft.AspNetCore.Components.Web` 10.0.3
-- `Microsoft.AspNetCore.Components.Authorization` 10.0.3
-- `Microsoft.Extensions.AI` 11.0.0
+- `Microsoft.AspNetCore.Components.Web` 10.0.16
+- `Microsoft.AspNetCore.Components.Authorization` 10.0.16
+- `Microsoft.Extensions.AI` 11.0.1
 
 No AI provider, no server packages, no JavaScript dependencies beyond the browser's own Speech and
 File APIs.

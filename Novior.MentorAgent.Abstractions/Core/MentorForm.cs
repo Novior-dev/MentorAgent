@@ -102,9 +102,16 @@ internal sealed partial class MentorForm
     /// </summary>
     internal static bool IsSensitive(PropertyInfo property)
     {
+        static bool SaysNotAPassword(PropertyInfo property)
+            => property.GetCustomAttributesData().Any(d => d.AttributeType == typeof(PasswordPropertyTextAttribute)
+                && d.ConstructorArguments is [{ Value: false }]);
+
         if (property.GetCustomAttributes<DataTypeAttribute>(true).Any(d => d.DataType is DataType.Password or DataType.CreditCard))
             return true;
-        if (property.GetCustomAttribute<PasswordPropertyTextAttribute>(true) is { Password: true })
+        // BUG-273 — [PasswordPropertyText] with no argument has Password false, and a developer who wrote it meant a
+        // password: only [PasswordPropertyText(false)], written so, says the text is not one.
+        if (property.GetCustomAttribute<PasswordPropertyTextAttribute>(true) is { } password
+            && (password.Password || !SaysNotAPassword(property)))
             return true;
 
         var words = Words(property.Name);

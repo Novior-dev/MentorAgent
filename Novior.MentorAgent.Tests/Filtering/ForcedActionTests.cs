@@ -394,6 +394,53 @@ public sealed class ForcedActionTests
             "the marker is MentorAgent's own, and some provider clients send every additional property");
     }
 
+    // ── 749 · a provider that refuses a required tool choice ──────────────────────
+
+    [Fact]
+    public async Task On_Anthropic_a_complete_request_declares_only_its_action_and_asks_for_the_call()
+    {
+        // Anthropic's client sends RequireAny as tool_choice "any", which Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2
+        // and Mythos 5.1 and 5.2 answer with 400: the turn failed on its first call.
+        await using var host = Host();
+        host.Chat!.ProviderName = "anthropic";   // what the Anthropic package's client names in its ChatClientMetadata
+        SeedMatch(host, "issue_refund: Issues a refund", Refund);
+        host.Chat.Say("ACTION").CallTool("issue_refund", new { orderId = 1001 }).Say("Il rimborso non è stato emesso.");
+        var banners = AnswerBanners(host, approve: false);
+
+        await host.RunTurnAsync(Refund);
+
+        var first = CoordinatorCalls(host)[0];
+        first.ToolMode.Should().Be(ChatToolMode.Auto, "a required tool choice is a 400 on Anthropic's latest models");
+        first.ToolNames.Should().Contain("issue_refund");
+        first.ToolNames.Should().BeSubsetOf(["issue_refund", "route_to_specialist", "business_analysis_team"],
+            "the request still declares only what the call may be");
+        (first.Instructions ?? "").Should().Contain("Your first step now is a call to one of these tools, before any text:")
+            .And.Contain("issue_refund");
+        banners().Should().Be(1, "the model called the action it was asked to call");
+        host.Logs.Records.Should().ContainSingle(r => r.Message.Contains("does not accept a required tool choice"));
+    }
+
+    [Fact]
+    public async Task On_Anthropic_a_page_request_declares_only_navigation_and_asks_for_it()
+    {
+        await using var host = Host();
+        host.Chat!.ProviderName = "anthropic";
+        var page = host.Get<IMentorPageContext>();
+        page.RegisterUIAction("highlight_row", "Highlights a row", _ => { });
+        host.Get<IMentorStateService>().OnNavigationRequested += _ =>
+            page.SetPageName("Reports").RegisterUIAction("highlight_row", "Highlights a row", _ => { });
+        SeedMatch(host, "", Page);
+        host.Chat.Say("NAVIGATE").CallTool("navigate_to", new { url = "/reports" }).Say("Eccoti nei report.");
+
+        await host.RunTurnAsync(Page);
+
+        var calls = CoordinatorCalls(host);
+        calls[0].ToolMode.Should().Be(ChatToolMode.Auto);
+        calls[0].ToolNames.Should().Equal("navigate_to");
+        (calls[0].Instructions ?? "").Should().Contain("Your first step now is a call to one of these tools, before any text: navigate_to.");
+        (calls[1].Instructions ?? "").Should().NotContain("Your first step now is a call", "only the first call is asked");
+    }
+
     [Fact]
     public async Task A_page_request_from_another_agent_is_never_forced()
     {

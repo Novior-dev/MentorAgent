@@ -177,7 +177,7 @@ public sealed class PageRoutesTests
     [Trait("Rule", "page.client-routes")]
     public async Task The_WebAssembly_client_sends_its_pages_when_it_connects_and_the_server_lists_them()
     {
-        await using var app = await ServerAppFactory.CreateAsync(o => o.AutoMentor.Enabled = true);
+        await using var app = await ServerAppFactory.CreateAsync(o => o.AutoMentor.Enabled = true, userId: "anna");
         var client = new MentorHubClient(new MentorAgentBlazorOptions
         {
             HubUrl = new Uri(app.BaseAddress, "mentor-hub").ToString(),
@@ -198,7 +198,7 @@ public sealed class PageRoutesTests
     [Trait("Rule", "page.client-routes")]
     public async Task A_server_with_the_AutoMentor_off_ignores_the_pages_a_client_sends()
     {
-        await using var app = await ServerAppFactory.CreateAsync();
+        await using var app = await ServerAppFactory.CreateAsync(userId: "anna");
         await using var hub = app.CreateHubConnection();
         await hub.StartAsync();
 

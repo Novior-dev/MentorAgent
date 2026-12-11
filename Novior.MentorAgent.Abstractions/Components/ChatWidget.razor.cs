@@ -48,6 +48,15 @@ public partial class ChatWidget : IDisposable
     /// </summary>
     [Parameter] public MentorLanguage? Language { get; set; }
 
+    /// <summary>
+    /// This page's greeting, shown when the conversation is empty, in place of <c>MentorOptions.WelcomeMessage</c>:
+    /// HTML, shown as written, so it can carry a link. Set it with <see cref="Language"/> to greet each language in
+    /// its own words. <see langword="null"/> or blank (the default) means the application's greeting, and without one
+    /// the widget's own, in the widget's language.
+    /// <code>&lt;ChatWidget Language="@_language" WelcomeMessage="@_greetings[_language]" /&gt;</code>
+    /// </summary>
+    [Parameter] public string? WelcomeMessage { get; set; }
+
     /// <summary>The name the widget's localizer cascades under, to the components inside it.</summary>
     internal const string LocalizerCascade = "Novior.MentorAgent.WidgetLocalizer";
 
@@ -103,6 +112,8 @@ public partial class ChatWidget : IDisposable
 
     // â”€â”€ State â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     private bool _open            = false;
+    // BUG-283: MentorAgent.followKeyboard asked, once, the first time the panel opens.
+    private bool _followingKeyboard;
     private bool _busy            = false;
     private bool _mcpDetailOpen   = false;
     private bool _a2aDetailOpen   = false;
@@ -198,7 +209,7 @@ public partial class ChatWidget : IDisposable
     private string _currentAction = string.Empty;
 
     private readonly List<ChatMessage>  _messages           = [];
-    private readonly List<DateTime>     _messageTimestamps  = [];
+    private readonly List<DateTime>     _messageTimestamps  = [];   // UTC (BUG-281); shown in the browser's zone
     private readonly System.Text.StringBuilder _streamingText = new();
 
     private ConfirmationRequest? _confirmRequest;
@@ -333,12 +344,20 @@ public partial class ChatWidget : IDisposable
 
     private readonly CancellationTokenSource _gone = new();
 
+    /// <summary>The script answered once: it stays in the page, and is not asked again.</summary>
+    private bool _scriptReady;
+
+    /// <summary>The Warning of a script that did not come was logged: the first render and the tour both wait for it.</summary>
+    private bool _scriptMissingSaid;
+
     /// <summary>
     /// Waits until <c>MentorAgent.ready</c> answers: at once where the script is already in the page, as on a prerendered
-    /// page or with the script in an <c>index.html</c>. Past the wait it logs a Warning, once, and goes on. Never throws.
+    /// page or with the script in an <c>index.html</c>. Past the wait it logs a Warning, once for the widget, and goes on.
+    /// Never throws. The first render waits for it (BUG-261), and so does the tour opened with the panel (BUG-270).
     /// </summary>
     private async Task WhenScriptReadyAsync()
     {
+        if (_scriptReady) return;
         var (wait, poll) = Services.GetService(typeof(ScriptWaiting)) as ScriptWaiting ?? ScriptWaiting.Default;
         var until = DateTime.UtcNow + wait;
         while (true)
@@ -346,6 +365,7 @@ public partial class ChatWidget : IDisposable
             try
             {
                 await JS.InvokeVoidAsync("MentorAgent.ready", _gone.Token);
+                _scriptReady = true;
                 return;
             }
             catch (JSException)
@@ -360,10 +380,13 @@ public partial class ChatWidget : IDisposable
 
             if (DateTime.UtcNow >= until)
             {
+                if (_scriptMissingSaid) return;
+                _scriptMissingSaid = true;
                 Logger.LogWarning(
-                    "[MentorAgent:UI] MentorAgent.js did not load within {Seconds} s: the voice output and the PrimaryColor "
-                    + "of the widget are off. The widget adds the script with <HeadContent>: check that the page has a "
-                    + "<HeadOutlet>, or that its index.html names _content/Novior.MentorAgent.Abstractions/js/MentorAgent.js.",
+                    "[MentorAgent:UI] MentorAgent.js did not load within {Seconds} s: the voice output, the PrimaryColor "
+                    + "and the onboarding tour of the widget are off. The widget adds the script with <HeadContent>: check "
+                    + "that the page has a <HeadOutlet>, or that its index.html names "
+                    + "_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js.",
                     wait.TotalSeconds);
                 return;
             }
@@ -497,6 +520,13 @@ public partial class ChatWidget : IDisposable
         _unread = 0;
         _focusInput = true;   // story 750: the focus goes to the message's field
         _focusConfirm = _confirmRequest is not null;   // A6: or to the confirmation still waiting, the field being disabled
+        if (!_followingKeyboard)
+        {
+            // BUG-283: on a phone the panel follows the keyboard. Opened by a click, so the script is there.
+            _followingKeyboard = true;
+            try { await JS.InvokeVoidAsync("MentorAgent.followKeyboard"); }
+            catch { }
+        }
         await MaybeStartTourAsync();
     }
 
@@ -545,6 +575,9 @@ public partial class ChatWidget : IDisposable
 
         try
         {
+            // BUG-270: the panel may open before the browser has run the widget's script, which comes with the first
+            // render; asked at once, flagGet failed and the tour, already checked, stayed closed for the visit.
+            await WhenScriptReadyAsync();
             if (await JS.InvokeAsync<bool>("MentorAgent.flagGet", TourSeenKey)) return;
 
             _tourSteps = await tour.GetStepsAsync(Language);
@@ -737,6 +770,34 @@ public partial class ChatWidget : IDisposable
     /// Sends a user turn, optionally carrying attached images (#13). The local echo is built from the
     /// same content parts the orchestrator sends, so the bubble shows exactly what the model receives.
     /// </summary>
+    // -- BUG-281: the time of the messages ---------------------------------------------------------------------------
+
+    private bool _zoneAsked;
+    private TimeZoneInfo? _browserZone;
+
+    /// <summary>
+    /// BUG-281 — the time a message was sent, in the browser's zone. Up to 1.5.0 it was <see cref="DateTime.Now"/> of
+    /// the process: on a server in UTC the user saw the hour an hour or two behind. The server's zone until the browser
+    /// says its own, and when it names one .NET does not know.
+    /// </summary>
+    private DateTime ShownTime(DateTime utc)
+        => _browserZone is { } zone ? TimeZoneInfo.ConvertTimeFromUtc(utc, zone) : utc.ToLocalTime();
+
+    private async Task LoadBrowserZoneAsync()
+    {
+        try
+        {
+            var id = await JS.InvokeAsync<string?>("MentorAgent.timeZone");
+            if (string.IsNullOrWhiteSpace(id)) return;
+            _browserZone = TimeZoneInfo.FindSystemTimeZoneById(id);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // No script, a zone .NET does not know, a circuit gone: the server's zone, as before.
+        }
+    }
+
     private async Task SendUserMessage(MentorUserMessage msg)
     {
         if (_busy || AssistantOff) return;
@@ -751,8 +812,16 @@ public partial class ChatWidget : IDisposable
         if (_voiceOutputEnabled && Options.Value.VoiceBargeIn)
             await StopSpeakingAsync();
 
+        // BUG-281: the browser's time zone, asked once, without holding the turn: the times are shown in it when it
+        // comes, and in the server's until then.
+        if (!_zoneAsked)
+        {
+            _zoneAsked = true;
+            _ = LoadBrowserZoneAsync();
+        }
+
         _messages.Add(BuildEcho(msg));
-        _messageTimestamps.Add(DateTime.Now);
+        _messageTimestamps.Add(DateTime.UtcNow);
         _streamingText.Clear();
         StateHasChanged();
         await ScrollToBottom();
@@ -779,7 +848,7 @@ public partial class ChatWidget : IDisposable
             // The exception's text is for the log: it is a transport's or a server's internal message, and
             // the chat showed it as it was (BUG-147).
             _messages.Add(new ChatMessage(ChatRole.Assistant, $"⚠ {L.Get("error.send")}"));
-            _messageTimestamps.Add(DateTime.Now);
+            _messageTimestamps.Add(DateTime.UtcNow);
             StateHasChanged();
         });
 
@@ -899,7 +968,7 @@ public partial class ChatWidget : IDisposable
             {
                 var text = _streamingText.ToString();
                 _messages.Add(BuildAssistantMessage(text, _pendingImages));
-                _messageTimestamps.Add(DateTime.Now);
+                _messageTimestamps.Add(DateTime.UtcNow);
 
                 if (_pendingRagSources is { Count: > 0 })
                 {
@@ -971,8 +1040,8 @@ public partial class ChatWidget : IDisposable
         => InvokeAsync(() =>
         {
             _currentAction = string.Empty;
-            _messages.Add(new ChatMessage(ChatRole.Assistant, $"⚠ Error: {error}"));
-            _messageTimestamps.Add(DateTime.Now);
+            _messages.Add(new ChatMessage(ChatRole.Assistant, $"⚠ {string.Format(L.Get("error.action"), error)}"));
+            _messageTimestamps.Add(DateTime.UtcNow);
             StateHasChanged();
         });
 
@@ -981,7 +1050,7 @@ public partial class ChatWidget : IDisposable
         {
             _awaitingReply = false;
             _messages.Add(new ChatMessage(ChatRole.Assistant, $"⚠ {error}"));
-            _messageTimestamps.Add(DateTime.Now);
+            _messageTimestamps.Add(DateTime.UtcNow);
             StateHasChanged();
         });
 

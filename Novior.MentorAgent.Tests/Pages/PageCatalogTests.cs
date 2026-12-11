@@ -90,12 +90,31 @@ public sealed class PageCatalogTests
         var catalog = app.Services.GetRequiredService<IMentorActionCatalog>();
         catalog.GetPages().Should().NotContain(p => p.Route == "/shop/cart");
 
-        await using var hub = app.CreateHubConnection();
+        await using var hub = app.CreateHubConnectionAs("anna");
         await hub.StartAsync();
         await hub.InvokeAsync("ReportPages", new List<PageRouteInfo> { new() { Route = "/shop/cart", Component = "Shop.Client.Pages.Cart" } });
 
         catalog.GetPages().Should().ContainSingle(p => p.Route == "/shop/cart")
             .Which.Should().Match<MentorPageInfo>(p => p.Component == "Shop.Client.Pages.Cart" && p.Coverage == MentorPageCoverage.ToScan);
+    }
+
+    [Fact]
+    [Trait("Rule", "page.client-routes")]
+    public async Task In_an_application_that_signs_its_users_in_a_connection_with_nobody_signed_in_lists_no_page()
+    {
+        // BUG-292 — the test server registers an authentication scheme: the application signs its users in.
+        await using var app = await ServerAppFactory.CreateAsync(o => o.AutoMentor.Enabled = true);
+        var catalog = app.Services.GetRequiredService<IMentorActionCatalog>();
+        await using var nobody = app.CreateHubConnectionAs("-");
+        await using var anna = app.CreateHubConnectionAs("anna");
+        await nobody.StartAsync();
+        await anna.StartAsync();
+
+        await nobody.InvokeAsync("ReportPages", new List<PageRouteInfo> { new() { Route = "/junk/1", Component = "Shop.Pages.Junk" } });
+        catalog.GetPages().Should().NotContain(p => p.Route == "/junk/1", "nobody is signed in on that connection");
+
+        await anna.InvokeAsync("ReportPages", new List<PageRouteInfo> { new() { Route = "/shop/cart", Component = "Shop.Client.Pages.Cart" } });
+        catalog.GetPages().Should().Contain(p => p.Route == "/shop/cart", "Anna is signed in");
     }
 
     [Fact]

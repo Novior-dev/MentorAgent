@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.SignalR;
+using Novior.MentorAgent.Abstractions.Interfaces;
 using Novior.MentorAgent.Core;
 
 namespace Novior.MentorAgent.Server.Hubs;
@@ -12,8 +13,29 @@ namespace Novior.MentorAgent.Server.Hubs;
 /// path of the page is the one the client sent with its page context, which a client that cannot run recipes does not
 /// send.
 /// </summary>
-internal sealed class HubRecipeRunner(IHubContext<MentorHub> hub) : IMentorRecipeRunner, IDisposable
+internal sealed class HubRecipeRunner : IMentorRecipeRunner, IDisposable
 {
+    private readonly IHubContext<MentorHub> hub;
+    private readonly IMentorStateService? _state;
+
+    /// <param name="hub">The hub context that sends the recipe to the client.</param>
+    /// <param name="state">
+    /// The scope's state service: a navigation of the turn (<c>navigate_to</c>) makes the page unknown until the client
+    /// sends its page context again (BUG-286). Without it, the page stays the one the client sent last.
+    /// </param>
+    public HubRecipeRunner(IHubContext<MentorHub> hub, IMentorStateService? state = null)
+    {
+        this.hub = hub;
+        _state = state;
+        if (_state is not null) _state.OnNavigationRequested += Forget;
+    }
+
+    /// <summary>
+    /// BUG-286 — the turn sent the client to another page: the page sent with the context is no longer the one shown, and
+    /// a recipe of it is not run. The next call of the client brings its page again.
+    /// </summary>
+    private void Forget(string url) => _path = null;
+
     /// <summary>How long the model waits for the client's answer.</summary>
     internal TimeSpan Answer { get; set; } = TimeSpan.FromMinutes(2);
 
@@ -92,5 +114,9 @@ internal sealed class HubRecipeRunner(IHubContext<MentorHub> hub) : IMentorRecip
     /// The connection is gone. A run that still waits ends at once all the same, with the turn's token, which the end of the
     /// connection cancels: its call reads <c>session-ended</c>, as any action stopped by a closing connection.
     /// </summary>
-    public void Dispose() => _runs.Clear();
+    public void Dispose()
+    {
+        if (_state is not null) _state.OnNavigationRequested -= Forget;
+        _runs.Clear();
+    }
 }

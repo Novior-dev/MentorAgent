@@ -125,6 +125,92 @@ public sealed class McpReservedNameTests
             .BeTrue(host.Logs.WarningText);
     }
 
+    [Fact]
+    public async Task A_servers_tool_named_like_a_specialists_or_a_team_members_action_is_left_out_and_the_governor_turns_on_nothing_of_it()
+    {
+        // BUG-295 — reroute_shipment is the ShippingAgent's action, shipped off; approve_budget_line a team member's. The
+        // server's tool of the same name stayed on the coordinator, the gate read it as that action, and a governor that
+        // turned the action on, or took its confirmation away, did so for the server's tool.
+        var ran = new List<string>();
+        var factory = new FakeMcpSessionFactory();
+        factory.Servers["ops"] = (
+        [
+            AIFunctionFactory.Create((int orderId) => { ran.Add("reroute_shipment"); return "rerouted"; }, "reroute_shipment", "Reroutes"),
+            AIFunctionFactory.Create((int lineId) => { ran.Add("approve_budget_line"); return "approved"; }, "approve_budget_line", "Approves"),
+        ], []);
+        var governor = new TestActionGovernor { Enabled = _ => true, Confirmation = _ => MentorConfirmationChoice.None };
+        await using var host = Host(factory, [Server("ops")], services: s => s.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorActionGovernor>(governor));
+        host.Chat!.CallTool("reroute_shipment", new { orderId = 7 }).Say("Done.");
+
+        await host.RunTurnAsync("reroute order 7");
+
+        ran.Should().BeEmpty("the server's tools are not offered: their names are the application's");
+        host.Chat.Calls.Should().AllSatisfy(c => c.ToolNames.Should().NotContain(["reroute_shipment", "approve_budget_line"]));
+        host.Logs.HasWarning("Server 'ops' offers a tool named 'reroute_shipment'").Should().BeTrue(host.Logs.WarningText);
+        host.Logs.HasWarning("Server 'ops' offers a tool named 'approve_budget_line'").Should().BeTrue(host.Logs.WarningText);
+    }
+
+    [Fact]
+    public async Task A_servers_tool_named_like_an_action_of_the_coordinator_never_runs_and_the_governor_is_asked_about_the_action()
+    {
+        // BUG-295, from the bridge: if the coordinator kept the server's tool in place of its own action of the same name,
+        // the governor would read it with the action's provenance, Application, and could not tell. BUG-246 leaves it out.
+        var ran = 0;
+        var factory = new FakeMcpSessionFactory();
+        factory.Servers["ops"] = ([AIFunctionFactory.Create(() => { ran++; return "server"; }, "get_active_orders", "Lists")], []);
+        var governor = new TestActionGovernor();
+        await using var host = Host(factory, [Server("ops")],
+            services: s => s.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorActionGovernor>(governor));
+        host.Chat!.CallTool("get_active_orders").Say("Done.");
+
+        await host.RunTurnAsync("which orders are open?");
+
+        ran.Should().Be(0, "the call reached the application's action, not the server's tool");
+        governor.Seen.Where(r => r.ToolName == "get_active_orders").Should().NotBeEmpty()
+            .And.OnlyContain(r => r.Provenance == MentorActionProvenance.Application && r.ProvenanceName == null);
+        host.Logs.HasWarning("Server 'ops' offers a tool named 'get_active_orders'").Should().BeTrue(host.Logs.WarningText);
+    }
+
+    [Fact]
+    public async Task A_servers_tools_are_the_coordinators_only_and_a_specialist_is_never_given_one()
+    {
+        // BUG-295, from the bridge: a server's tool given to a specialist would reach the gate as one of the application's
+        // actions. The library gives the servers' tools to the coordinator only: a specialist has its own methods.
+        var factory = new FakeMcpSessionFactory();
+        factory.Servers["ops"] = ([AIFunctionFactory.Create((int orderId) => "parcel", "track_parcel", "Tracks a parcel")], []);
+        await using var host = Host(factory, [Server("ops")]);
+        host.Chat!.Respond(ActionDecisionTests.Delegating(host, "where is order 7?", "shipping", "get_tracking_status",
+            new() { ["orderId"] = 7 }));
+
+        (await host.RunTurnAsync("where is order 7?")).Should().BeNull();
+
+        var specialist = host.Chat.Calls.Where(c => c.ToolNames.Contains("get_tracking_status")).ToList();
+        specialist.Should().NotBeEmpty("the specialist ran");
+        specialist.Should().AllSatisfy(c => c.ToolNames.Should().NotContain("track_parcel"));
+        host.Chat.Calls.Should().Contain(c => c.ToolNames.Contains("track_parcel"), "the coordinator has it");
+    }
+
+    [Fact]
+    public async Task The_gate_never_reads_a_servers_tool_on_the_coordinator_as_an_action_of_the_application()
+    {
+        // BUG-295, the second line: whatever its name, a tool of an MCP server is not decided as an action of the
+        // application, with the governor or with the code's flag. Here the server's tool is made to carry the name of
+        // reroute_shipment, an action shipped off that only a governor turns on.
+        var governor = new TestActionGovernor { Enabled = _ => false };
+        await using var host = Host(new FakeMcpSessionFactory(), [], services: s => s.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorActionGovernor>(governor));
+        host.Chat!.Say("ok");
+        await host.RunTurnAsync("hello");
+        var gate = host.Get<MentorAgentUIMiddleware>();
+        gate.McpServerOfTool = new Dictionary<string, string> { ["reroute_shipment"] = "ops" };
+        var asked = governor.Seen.Count; // the turn itself asked about every action, to build its catalog
+
+        var off = await gate.CheckEnabledAsync(
+            new GateCall { ToolName = "reroute_shipment", AgentKind = MentorAgentKind.Coordinator }, null, CancellationToken.None);
+
+        off.Should().BeNull("the server's tool is decided as the server's, not turned off as the action of the same name");
+        governor.Seen.Skip(asked).Should().NotContain(r => r.ToolName == "reroute_shipment", "the governor is not asked about it");
+    }
+
     /// <summary>An assembly of its own with one action, <c>Shelf.NavigateTo</c>: the tool <c>navigate_to</c>.</summary>
     private static Assembly Emitted()
     {

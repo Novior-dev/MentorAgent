@@ -118,7 +118,7 @@ public sealed class RecipeSourceTests
         await FlushAsync(host);
 
         host.Chat.Calls[0].ToolNames.Should().Contain("create_order");
-        runner.Runs.Should().ContainSingle().Which.Should().Equal(
+        runner.Runs.Should().ContainSingle().Which.Select(s => s with { Page = null }).Should().Equal(
             new MentorRecipeStepCall("set", "#customer", "Anna"),
             new MentorRecipeStepCall("set", "#quantity", "3"),
             new MentorRecipeStepCall("set", "#note", "{draft} for {customer}", null, null, null),
@@ -267,6 +267,122 @@ public sealed class RecipeSourceTests
             new MentorRecipeRejection("", typeof(Source).FullName!, MentorRecipeRejectionReasons.SourceFailed, nameof(InvalidOperationException)));
         host2.Chat.Calls[0].ToolNames.Should().Contain("repeat_order", "the other sources are still asked");
         host2.Logs.Records.Should().NotContain(e => e.Message.Contains("secret detail"), "only the exception's type is logged");
+    }
+
+    // -- Story 1978: the version of each recipe in the report --------------------------------------------------------
+
+    /// <summary>The version the session turns a recipe off by.</summary>
+    private static string VersionOf(MentorRecipeDefinition definition)
+        => MentorRecipeRegistry.KeyOf(MentorRecipe.From(definition, "any")).Version;
+
+    /// <summary>The order recipe with its last step changed: the same route and name, another version.</summary>
+    private static MentorRecipeDefinition ChangedOrder() => CreateOrder() with
+    {
+        Steps = [.. CreateOrder().Steps.Take(3), new() { Kind = MentorRecipeStepKind.Click, Selector = "#save-order" }],
+    };
+
+    private static async Task<MentorRecipeSourceReport> ReportOfAsync(params MentorRecipeDefinition[] recipes)
+    {
+        var (host, _, _, reports) = Host(new Source { Recipes = [.. recipes] });
+        await using var _host = host;
+        host.Chat!.Say("Hello.");
+        (await host.RunTurnAsync("hello")).Should().BeNull();
+        return reports.Reports.Should().ContainSingle().Subject;
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.from-source")]
+    public async Task The_report_gives_the_version_of_each_recipe_loaded_in_its_order_the_one_that_turns_it_off()
+    {
+        MentorRecipeDefinition[] given =
+        [
+            CreateOrder(),
+            CreateOrder(name: "repeat_order"),
+            CreateOrder(route: "/customers/{id:int}") with { Description = "Orders for this customer" },
+        ];
+
+        var report = await ReportOfAsync(given);
+
+        report.Loaded.Should().HaveCount(3);
+        report.Versions.Select(v => (v.Route, v.Name)).Should().Equal(report.Loaded.Select(d => (d.Route, d.Name)),
+            "one version for each recipe loaded, in the order of Loaded");
+        report.Versions.Select(v => v.Version).Should().Equal(given.Select(VersionOf),
+            "the version is the one the session turns the recipe off by");
+        report.Versions.Select(v => v.Version).Should().OnlyHaveUniqueItems();
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.rejected-with-reason")]
+    public async Task A_recipe_left_out_has_no_version_and_a_source_that_throws_gives_none()
+    {
+        var first = new Source { Recipes = [CreateOrder()] };
+        var second = new OtherSource
+        {
+            Recipes = [CreateOrder() with { Description = "Another" }, CreateOrder(name: "no_steps") with { Steps = [] }, CreateOrder(name: "repeat_order")],
+        };
+        var (host, _, _, reports) = Host(first, other: second);
+        await using var _host = host;
+        host.Chat!.Say("Hello.");
+        (await host.RunTurnAsync("hello")).Should().BeNull();
+
+        reports.Reports.Should().HaveCount(2);
+        var report = reports.Reports.Last();
+        report.Rejected.Select(r => r.ReasonCode).Should().Equal(MentorRecipeRejectionReasons.Duplicate, MentorRecipeRejectionReasons.InvalidSteps);
+        report.Versions.Should().Equal(new MentorRecipeVersion("/orders/new", "repeat_order", VersionOf(CreateOrder(name: "repeat_order"))));
+
+        var (host2, _, _, reports2) = Host(new Source { Recipes = [CreateOrder()], Throws = new InvalidOperationException("boom") });
+        await using var _host2 = host2;
+        host2.Chat!.Say("Hello.");
+        (await host2.RunTurnAsync("hello")).Should().BeNull();
+
+        reports2.Reports.Should().ContainSingle().Which.Versions.Should().BeEmpty("a source that throws gives nothing");
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.from-source")]
+    public async Task A_recipe_changed_in_what_it_does_has_another_version_and_one_from_another_source_the_same()
+    {
+        var original = (await ReportOfAsync(CreateOrder())).Versions.Single();
+
+        var (host, _, _, reports) = Host(new Source { Recipes = [CreateOrder(name: "repeat_order")] },
+            other: new OtherSource { Recipes = [CreateOrder()], Precedence = MentorRecipePrecedence.Source });
+        await using var _host = host;
+        host.Chat!.Say("Hello.");
+        (await host.RunTurnAsync("hello")).Should().BeNull();
+        reports.Reports.Last().Versions.Should().Equal(new[] { original }, "where a recipe came from and who wins are not what it does");
+
+        var changed = (await ReportOfAsync(ChangedOrder())).Versions.Single();
+        (changed.Route, changed.Name).Should().Be((original.Route, original.Name));
+        changed.Version.Should().NotBe(original.Version, "a step changed is a new version");
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.from-source")]
+    public async Task A_version_is_64_lowercase_hexadecimal_characters_the_same_that_turns_a_recipe_off()
+    {
+        // The bridge's contract reads a version as ^[0-9a-f]{64}$: a version in capitals would be stored as another.
+        var reported = (await ReportOfAsync(CreateOrder())).Versions.Single();
+
+        reported.Version.Should().MatchRegex("^[0-9a-f]{64}$");
+        MentorRecipeRegistry.KeyOf(MentorRecipe.From(CreateOrder(), "console")).Version.Should().Be(reported.Version);
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.element-missing")]
+    public async Task A_recipe_turned_off_is_off_in_the_version_of_the_report_and_on_in_another()
+    {
+        var reported = (await ReportOfAsync(CreateOrder())).Versions.Single();
+        var registry = new MentorRecipeRegistry();
+        var recipe = MentorRecipe.From(CreateOrder(), "console");
+
+        registry.TurnOff(recipe, "missing");
+
+        MentorRecipeRegistry.KeyOf(recipe).Should().Be((reported.Route, reported.Name, reported.Version),
+            "the report gives the key a recipe is turned off by");
+        registry.For(reported.Route, [MentorRecipe.From(CreateOrder(), "console")]).Should().BeEmpty();
+        var other = MentorRecipe.From(ChangedOrder(), "console");
+        MentorRecipeRegistry.KeyOf(other).Version.Should().NotBe(reported.Version);
+        registry.For(reported.Route, [other]).Should().ContainSingle("a recipe whose version is not the one turned off is on");
     }
 
     [Fact]

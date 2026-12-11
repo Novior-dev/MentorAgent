@@ -418,6 +418,51 @@ public sealed class ToolFilterTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task An_mcp_tools_own_rules_decide_whether_it_joins_the_zero_match_fallback()
+    {
+        // Story 760 — the application's ReadOnly wins over the server's readOnlyHint, either way, and a tool with roles
+        // stays out as an action with roles does, even for a user who holds them. Each of the two that stay out scores
+        // above the actions that are sent, so letting one in would push one of them out.
+        const string query = "Quanto costa il Dell XPS 15?";
+        var factory = new Novior.MentorAgent.Tests.Fakes.FakeMcpSessionFactory();
+        factory.Servers["docs"] = (
+            [Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "ok", "docs_write", "Writes a document"),
+             Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "ok", "docs_read", "Reads a document"),
+             Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "ok", "docs_peek", "Peeks at a document")],
+            ["docs_read", "docs_peek"]);
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.EnableToolFiltering = true;
+            o.ToolFilterMinScore = 0.35f;
+            o.McpServers = [new Novior.MentorAgent.Models.MentorMcpServer
+            {
+                Name = "docs",
+                ServerUrl = "http://127.0.0.1:59999/mcp",
+                Tools = new Dictionary<string, Novior.MentorAgent.Models.MentorMcpToolRules>
+                {
+                    ["docs_write"] = new() { ReadOnly = true },
+                    ["docs_read"] = new() { ReadOnly = false },
+                    ["docs_peek"] = new() { RequiredRoles = ["Manager"] },
+                },
+            }];
+        }, s => s.AddSingleton<Novior.MentorAgent.Core.Mcp.IMcpSessionFactory>(factory), withEmbeddings: true);
+        host.Auth.SignIn("ada", "Manager");
+        SeedOnlyRelevant(host, query);
+        host.Embeddings!
+            .AtSimilarity("docs_write: Writes a document", Relevant, 0.30f)
+            .AtSimilarity("docs_peek: Peeks at a document", Relevant, 0.28f)
+            .AtSimilarity("docs_read: Reads a document", Relevant, 0.25f)
+            .AtSimilarity("count_open_orders: Counts open orders", Relevant, 0.20f)
+            .AtSimilarity("get_active_orders: Returns the list of active orders", Relevant, 0.18f);
+        host.Chat!.SayRepeatedly("ok", times: 2);
+
+        await host.RunTurnAsync(query);
+
+        host.FirstToolsSent.Should().Contain(["docs_write", "count_open_orders", "get_active_orders"]);
+        host.FirstToolsSent.Should().NotContain(["docs_read", "docs_peek"]);
+    }
+
+    [Fact]
     public async Task By_default_the_threshold_alone_decides()
     {
         // BUG-099's decision (23 Sep 2026): the floor is opt-in. With 3 as the default, a lone RIGHT

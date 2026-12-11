@@ -46,7 +46,7 @@ internal static class McpServerIdentity
 /// drops during a slow start) must not cancel the connect the others are waiting on — hence the
 /// connect runs on <see cref="CancellationToken.None"/> and each caller awaits with its own token.
 /// And a session that dies later must not be handed to the next visitor — hence the ping before a
-/// cached session is reused.
+/// cached session is reused, and only then (BUG-268).
 /// </para>
 /// </summary>
 internal sealed class McpClientPool(
@@ -104,25 +104,16 @@ internal sealed class McpClientPool(
                 throw new McpSessionUnavailableException(server.Name, ex);
             }
 
+            // BUG-268: a session this call has just opened is handed out as it is. Its connect and its tools/list
+            // answered a moment ago, which a ping cannot add to; it could only fail, and it did on a sound server: on
+            // the 2026-07-28 revision, which the client of ModelContextProtocol 2.3 prefers, ping is not a method any
+            // more, the server answered 404, and it was left out for good, one connect every failure window. Not asking it also keeps BUG-198 away: no new session is ever dropped,
+            // so none is reopened in a loop.
+            if (ReferenceEquals(entry, mine)) return session;
+
             // Alive? A shared session outlives the visitor who opened it, so the answer can change
             // between one visitor and the next.
             if (await session.IsAliveAsync(ct)) return session;
-
-            // BUG-198: a session this call has just opened that does not answer ping is a failed connect.
-            // Reopened like a cached session that died, it was opened and dropped again in a loop, for as
-            // long as the caller waited, and the turn never reached the model.
-            if (ReferenceEquals(entry, mine))
-            {
-                logger.LogWarning(
-                    "[MentorAgent:MCP] '{Name}' connected but does not answer ping — left out for {Seconds} s, " +
-                    "like a server that is down.", server.Name, FailureBackoff.TotalSeconds);
-
-                var failure = new InvalidOperationException($"MCP server '{server.Name}' connected but does not answer ping.");
-                var failed = new Entry(new Lazy<Task<IMcpSession>>(Task.FromException<IMcpSession>(failure)), _time.GetUtcNow());
-                if (_entries.TryUpdate(key, failed, entry))
-                    await SafeDisposeAsync(session);
-                throw new McpSessionUnavailableException(server.Name, failure);
-            }
 
             logger.LogWarning(
                 "[MentorAgent:MCP] The shared session for '{Name}' is no longer answering — reconnecting.",

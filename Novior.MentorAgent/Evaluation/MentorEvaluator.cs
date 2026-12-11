@@ -472,6 +472,12 @@ public sealed class MentorEvaluator
         private EvalRefusal? _refusal;
         private string? _refusalText;
 
+        // BUG-267 — a turn can have more than one reply, as the widget shows them: the announced-action check's second
+        // request, the reply after a blocking approval. A reply that had text and ended leaves a boundary, written as a
+        // blank line only when the next reply's first text comes: never at the end, never for a reply with no text.
+        private bool _replyOpen;
+        private bool _boundary;
+
         internal TurnProbe(IMentorStateService state, MentorTurnContext turn, IMentorOrchestrator orchestrator, bool approve)
         {
             _state = state;
@@ -480,6 +486,7 @@ public sealed class MentorEvaluator
             _approve = approve;
 
             _state.OnStreamingChunk       += OnChunk;
+            _state.OnStreamingCompleted   += OnReplyCompleted;
             _state.OnUIActionExecuting    += OnUIAction;
             _state.OnConfirmationRequired += OnConfirmation;
             _state.OnError                += OnError;
@@ -498,6 +505,8 @@ public sealed class MentorEvaluator
                 _firstToken = null;
                 _refusal = null;
                 _refusalText = null;
+                _replyOpen = false;
+                _boundary = false;
                 _clock = Stopwatch.StartNew();
             }
         }
@@ -519,7 +528,23 @@ public sealed class MentorEvaluator
             lock (_lock)
             {
                 _firstToken ??= _clock.Elapsed;
+                if (_boundary)
+                {
+                    _text.Append("\n\n");
+                    _boundary = false;
+                }
                 _text.Append(chunk);
+                _replyOpen = true;
+            }
+        }
+
+        private void OnReplyCompleted()
+        {
+            lock (_lock)
+            {
+                if (!_replyOpen) return;
+                _replyOpen = false;
+                _boundary = true;
             }
         }
 
@@ -581,6 +606,7 @@ public sealed class MentorEvaluator
         public void Dispose()
         {
             _state.OnStreamingChunk       -= OnChunk;
+            _state.OnStreamingCompleted   -= OnReplyCompleted;
             _state.OnUIActionExecuting    -= OnUIAction;
             _state.OnConfirmationRequired -= OnConfirmation;
             _state.OnError                -= OnError;

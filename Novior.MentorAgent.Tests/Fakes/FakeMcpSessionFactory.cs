@@ -63,7 +63,14 @@ internal sealed class FakeMcpSession(string name, AITool[]? tools = null, string
 
     internal bool Disposed { get; private set; }
 
-    public Task<bool> IsAliveAsync(CancellationToken ct) => Task.FromResult(Alive);
+    /// <summary>How many times the session was asked whether it is alive (BUG-268: never right after its connect).</summary>
+    internal int Pings;
+
+    public Task<bool> IsAliveAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref Pings);
+        return Task.FromResult(Alive);
+    }
 
     public ValueTask DisposeAsync()
     {

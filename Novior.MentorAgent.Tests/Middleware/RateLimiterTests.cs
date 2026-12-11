@@ -231,6 +231,38 @@ public sealed class RateLimiterTests
     }
 
     [Fact]
+    public async Task An_id_or_an_address_leaves_memory_soon_after_its_window_however_quiet_the_application()
+    {
+        // BUG-294: the keys are user ids and, for an MCP caller with none, IP addresses. They went only at the cleanup
+        // every 500 calls, so an application with little traffic kept them until it restarted.
+        using var limiter = Limiter(perUser: 5, windowSecs: 1);
+        limiter.CheckAndIncrement("user:ada");
+        limiter.CheckAndIncrement("ip:192.0.2.7");
+        limiter.Count.Should().Be(2);
+
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (limiter.Count > 0 && DateTime.UtcNow < until) await Task.Delay(100);
+
+        limiter.Count.Should().Be(0, "no call came after them, and still they are gone a few seconds after their window");
+
+        // The timer stops with the last key, and starts again with the next.
+        limiter.CheckAndIncrement("user:ada").Should().Be((true, 4), "the limiter goes on working after its timer stopped");
+        until = DateTime.UtcNow.AddSeconds(10);
+        while (limiter.Count > 0 && DateTime.UtcNow < until) await Task.Delay(100);
+        limiter.Count.Should().Be(0, "a key after the timer stopped leaves as well");
+    }
+
+    [Fact]
+    public void A_limiter_that_is_off_keeps_no_id_nor_address()
+    {
+        // BUG-294: off is the default; then nothing of the caller is kept at all.
+        using var limiter = Limiter(0);
+        limiter.CheckAndIncrement("ip:192.0.2.7");
+
+        limiter.Count.Should().Be(0);
+    }
+
+    [Fact]
     public void Cleanup_leaves_live_counters_alone()
     {
         var limiter = Limiter(perUser: 3, windowSecs: 60);

@@ -50,6 +50,7 @@ public sealed class HubStateServiceDecorator : IDisposable
         _inner.OnGeneratedImages       += OnGeneratedImages;
         _inner.OnCardsReady            += OnCardsReady;
         _inner.OnTeamMemberSpeaking    += OnTeamMemberSpeaking;
+        _inner.OnAgentAnswering        += OnAgentAnswering;
         _inner.OnUIActionExecuting     += OnUIActionExecuting;
         _inner.OnUIActionCompleted     += OnUIActionCompleted;
         _inner.OnMcpServerStatusChanged += OnMcpServerStatusChanged;
@@ -87,6 +88,9 @@ public sealed class HubStateServiceDecorator : IDisposable
                 },
                 capturedAction.ParameterHint);
         }
+
+        // BUG-276 — the page is the client's: navigate_to takes its actions back, as with a circuit.
+        (_pageContext as Novior.MentorAgent.Core.MentorPageContext)?.ShownByClient(snapshot.Path);
     }
 
     // â”€â”€ Event forwarders â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -160,6 +164,11 @@ public sealed class HubStateServiceDecorator : IDisposable
     private void OnTeamMemberSpeaking(string team, string member)
         => _ = SendAsync("TeamMemberSpeaking", team, member);
 
+    // Story 1942 — who answers: kind in camel case ("coordinator", "specialist", "remote", "teamMember"), the agent's
+    // name, and the team's name for a team member, else null. A message of its own, so a client of before ignores it.
+    private void OnAgentAnswering(MentorAnswerer answerer)
+        => _ = SendAsync("AgentAnswering", MentorAnswererWire.Kind(answerer.Kind), answerer.Name, answerer.Team);
+
     private void OnUIActionExecuting(string action)
         => _ = SendAsync("UIActionExecuting", action);
 
@@ -199,6 +208,7 @@ public sealed class HubStateServiceDecorator : IDisposable
         _inner.OnGeneratedImages       -= OnGeneratedImages;
         _inner.OnCardsReady            -= OnCardsReady;
         _inner.OnTeamMemberSpeaking    -= OnTeamMemberSpeaking;
+        _inner.OnAgentAnswering        -= OnAgentAnswering;
         _inner.OnUIActionExecuting     -= OnUIActionExecuting;
         _inner.OnUIActionCompleted     -= OnUIActionCompleted;
         _inner.OnMcpServerStatusChanged -= OnMcpServerStatusChanged;

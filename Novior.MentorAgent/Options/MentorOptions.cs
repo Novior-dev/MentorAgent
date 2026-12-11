@@ -2191,5 +2191,38 @@ public sealed class MentorOptions
         Actions.Validate(ScanAssemblies);
 
         CoordinatorSampling?.Validate(nameof(CoordinatorSampling));
+
+        // Story 760 — the rules of each server's tools, before any server is connected.
+        foreach (var server in McpServers ?? [])
+            ValidateToolRules(server);
+    }
+
+    /// <summary>
+    /// Story 760 — a <see cref="MentorMcpServer.Tools"/> entry with no name, two whose names differ only in case (names are
+    /// compared ignoring case, and configuration binds a map that minds it), or an empty role stop the start: each would
+    /// otherwise decide, silently, something other than what was written.
+    /// </summary>
+    private static void ValidateToolRules(MentorMcpServer? server)
+    {
+        if (server?.Tools is not { Count: > 0 } tools) return;
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, rules) in tools)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                throw new InvalidOperationException(
+                    $"[MentorAgent] McpServers: server '{server.Name}' has an entry in Tools with no tool name. " +
+                    "Name the tool as the server does, or remove the entry.");
+
+            if (!names.Add(name))
+                throw new InvalidOperationException(
+                    $"[MentorAgent] McpServers: server '{server.Name}' has two entries in Tools for the tool '{name}'. " +
+                    "Tool names are compared ignoring case, so the two would compete: keep one.");
+
+            if (rules?.RequiredRoles?.Any(string.IsNullOrWhiteSpace) == true)
+                throw new InvalidOperationException(
+                    $"[MentorAgent] McpServers: server '{server.Name}', tool '{name}': RequiredRoles has an empty role. " +
+                    "Nobody holds an empty role: remove it, or name the role.");
+        }
     }
 }

@@ -153,10 +153,14 @@
             </svg>
         </button>
     </div>
-    <div class="bm-input-hint">
-        <span>@L.Get("input.hint.send")</span>
-        <span>@L.Get("input.hint.newline")</span>
-    </div>
+    @* BUG-279: on a touch screen Enter goes to a new line and the button sends, so neither hint is true there. *@
+    @if (!_touch)
+    {
+        <div class="bm-input-hint">
+            <span>@L.Get("input.hint.send")</span>
+            <span>@L.Get("input.hint.newline")</span>
+        </div>
+    }
 </div>
 
 @code {
@@ -175,6 +179,7 @@
     private ElementReference _inputArea;
     private bool _isListening = false;
     private bool _voiceSupported = false;
+    private bool _touch;   // BUG-279: a touch screen without a mouse
     // #17 — a hands-free session outlives any single recognition pass, so the button state
     // cannot be derived from _isListening alone.
     private bool _handsFreeActive = false;
@@ -201,6 +206,14 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
+
+        // BUG-279: a touch screen without a mouse, as the browser says (hover: none and pointer: coarse).
+        try
+        {
+            _touch = await JS.InvokeAsync<bool>("MentorAgent.isTouchPrimary");
+            if (_touch) StateHasChanged();
+        }
+        catch { _touch = false; }   // JS not loaded yet: the keyboard's rules, as before
 
         if (Options.Value.EnableVoiceInput)
         {
@@ -523,7 +536,9 @@
 
     private async Task OnKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter" && !e.ShiftKey)
+        // BUG-279: on a touch screen the keyboard has no Shift+Enter, so Enter goes to a new line there and the button
+        // sends; with a keyboard and a mouse Enter sends, as before.
+        if (e.Key == "Enter" && !e.ShiftKey && !_touch)
             await Send();
     }
 

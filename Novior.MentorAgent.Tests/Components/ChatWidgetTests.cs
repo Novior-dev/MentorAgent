@@ -315,6 +315,127 @@ public sealed class ChatWidgetTests : ComponentTestBase
         (cut.Find(".bm-fab").GetAttribute("aria-label") ?? "").Should().Contain("Ada");
     }
 
+    // -- BUG-278: no word of the panel fixed in English --------------------------------------------------------------
+
+    [Theory]
+    [InlineData(MentorLanguage.Italian, "Chat con Ada")]
+    [InlineData(MentorLanguage.English, "Chat with Ada")]
+    public void The_panel_is_named_in_the_widgets_language(MentorLanguage language, string name)
+    {
+        // Up to 1.5.0 the dialog was "Ada Chat" in every language: a screen reader read "Chat" in English on an Italian page.
+        Widget.BotName = "Ada";
+        Widget.Language = language;
+
+        var cut = RenderWidget();
+
+        cut.Find(".bm-panel").GetAttribute("aria-label").Should().Be(name);
+    }
+
+    [Fact]
+    public void A_UI_action_that_failed_is_told_in_the_widgets_language()
+    {
+        // Up to 1.5.0 the bubble said "Error:" in English in every language.
+        Widget.Language = MentorLanguage.Italian;
+        var cut = RenderWidget();
+
+        _state.NotifyActionFailed("highlight_row", "la griglia non c'è");
+
+        cut.WaitForAssertion(() => cut.FindAll(".bm-bubble").Should().ContainSingle()
+            .Which.TextContent.Should().Contain("⚠ L'azione non è riuscita: la griglia non c'è").And.NotContain("Error"));
+    }
+
+    // -- BUG-283: on a phone the panel follows the keyboard --------------------------------------------------------
+
+    [Fact]
+    public void The_panel_follows_the_visual_viewport_from_the_first_time_it_opens_and_asks_once()
+    {
+        // Up to 1.5.0 nobody read the visual viewport: with the keyboard open the panel's header left the screen.
+        var cut = RenderWidget();
+        JSInterop.VerifyNotInvoke("MentorAgent.followKeyboard");
+
+        cut.Find(".bm-fab").Click();
+        cut.Find(".bm-fab").Click();
+        cut.Find(".bm-fab").Click();
+
+        JSInterop.VerifyInvoke("MentorAgent.followKeyboard", 1);
+    }
+
+    // -- BUG-282: the default greeting does not promise actions -------------------------------------------------------
+
+    [Theory]
+    [InlineData(MentorLanguage.English, "act on your behalf")]
+    [InlineData(MentorLanguage.Italian, "agire al posto tuo")]
+    [InlineData(MentorLanguage.French, "agir à votre place")]
+    [InlineData(MentorLanguage.German, "für Sie handeln")]
+    [InlineData(MentorLanguage.Spanish, "actuar en tu nombre")]
+    [InlineData(MentorLanguage.Portuguese, "agir em seu nome")]
+    [InlineData(MentorLanguage.Dutch, "namens u handelen")]
+    [InlineData(MentorLanguage.Polish, "działać w twoim imieniu")]
+    [InlineData(MentorLanguage.Japanese, "代理行動")]
+    [InlineData(MentorLanguage.Chinese, "代表您采取行动")]
+    public void The_default_greeting_answers_and_guides_without_promising_to_act(MentorLanguage language, string promise)
+    {
+        // Up to 1.5.0 it promised to act on the user's behalf, also in an application with no action at all.
+        Widget.Language = language;
+
+        var greeting = RenderWidget().Find(".bm-welcome__subtitle").TextContent;
+
+        greeting.Should().NotContain(promise).And.NotBeNullOrWhiteSpace();
+        Enum.GetValues<MentorLanguage>().Should().HaveCount(10, "every language of the widget has its case here");
+    }
+
+    // -- The page's own greeting, in the page's language ---------------------------------------------------------------
+
+    [Theory]
+    [InlineData(MentorLanguage.Italian, "Questo assistente funziona con <a href=\"/it/start\">MentorAgent</a>", "/it/start")]
+    [InlineData(MentorLanguage.English, "This assistant runs on <a href=\"/en/start\">MentorAgent</a>", "/en/start")]
+    public void A_page_shows_its_own_greeting_in_its_language_over_the_applications(MentorLanguage language, string greeting,
+                                                                                     string link)
+    {
+        Widget.WelcomeMessage = "The application's greeting";
+
+        var cut = Render<ChatWidget>(p => p.Add(w => w.Language, language).Add(w => w.WelcomeMessage, greeting));
+
+        var shown = cut.Find(".bm-welcome__subtitle");
+        shown.TextContent.Should().NotContain("The application's greeting");
+        shown.QuerySelector("a")!.GetAttribute("href").Should().Be(link);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    public void Without_a_greeting_of_its_own_the_page_shows_the_applications(string? pageGreeting)
+    {
+        Widget.WelcomeMessage = "The application's <b>greeting</b>";
+
+        var cut = Render<ChatWidget>(p => p.Add(w => w.WelcomeMessage, pageGreeting));
+
+        cut.Find(".bm-welcome__subtitle").InnerHtml.Should().Contain("The application's <b>greeting</b>");
+    }
+
+    // -- BUG-281: the time of the messages is the browser's ------------------------------------------------------------
+
+    [Theory]
+    [InlineData("Pacific/Kiritimati")]   // UTC+14
+    [InlineData("Pacific/Pago_Pago")]    // UTC-11
+    public void A_messages_time_is_shown_in_the_browsers_zone(string zone)
+    {
+        // Up to 1.5.0 it was DateTime.Now of the process: on a server in UTC, an hour or two behind for a user in Italy.
+        // The two zones are a day apart: whatever the zone of the machine running this, one of them is not its own.
+        JSInterop.Setup<string?>("MentorAgent.timeZone").SetResult(zone);
+        var browser = TimeZoneInfo.FindSystemTimeZoneById(zone);
+        string Shown(DateTime utc) => TimeZoneInfo.ConvertTimeFromUtc(utc, browser).ToString("HH:mm");
+        var cut = RenderWidget();
+        cut.Find(".bm-fab").Click();
+
+        var before = DateTime.UtcNow;
+        cut.Find("textarea").Input("ciao");
+        cut.Find(".bm-send-btn").Click();
+        var after = DateTime.UtcNow;
+
+        cut.WaitForAssertion(() => cut.Find(".bm-bubble__time").TextContent.Should().BeOneOf(Shown(before), Shown(after)));
+    }
+
     // ── Busy state ──────────────────────────────────────────────────────────────
 
     [Fact]

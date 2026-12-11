@@ -291,6 +291,63 @@ public sealed class CssVariableContractTests
         return (0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2], alpha);
     }
 
+    // ── BUG-280: the focus of the message field (WCAG 1.4.11) ─────────────────────
+
+    /// <summary>A variable as a theme sees it: its own value, else the baseline's.</summary>
+    private static string Var(MentorTheme theme, string name) => theme switch
+    {
+        MentorTheme.Dark    => ThemeVars("dark").GetValueOrDefault(name) ?? RootVars[name],
+        MentorTheme.Minimal => ThemeVars("minimal").GetValueOrDefault(name) ?? RootVars[name],
+        _                   => RootVars[name],
+    };
+
+    /// <summary>The sRGB channels (0 to 1) and alpha of a normalised <c>#rrggbb</c> or <c>rgba()</c>.</summary>
+    private static (double R, double G, double B, double A) Rgba(string colour)
+    {
+        if (Regex.Match(colour, @"^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$") is { Success: true } hex)
+            return (Convert.ToInt32(hex.Groups[1].Value, 16) / 255d, Convert.ToInt32(hex.Groups[2].Value, 16) / 255d,
+                    Convert.ToInt32(hex.Groups[3].Value, 16) / 255d, 1d);
+        var rgba = Regex.Match(colour, @"^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$");
+        rgba.Success.Should().BeTrue($"{colour} should be a colour this test reads");
+        return (int.Parse(rgba.Groups[1].Value) / 255d, int.Parse(rgba.Groups[2].Value) / 255d, int.Parse(rgba.Groups[3].Value) / 255d,
+                double.Parse(rgba.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    /// <summary><paramref name="top"/> drawn over the opaque <paramref name="under"/>, as the browser blends it.</summary>
+    private static (double R, double G, double B, double A) Over((double R, double G, double B, double A) top,
+        (double R, double G, double B, double A) under)
+        => (top.A * top.R + (1 - top.A) * under.R, top.A * top.G + (1 - top.A) * under.G, top.A * top.B + (1 - top.A) * under.B, 1d);
+
+    private static double Contrast((double R, double G, double B, double A) a, (double R, double G, double B, double A) b)
+    {
+        static double Lum((double R, double G, double B, double A) c)
+        {
+            static double Lin(double v) => v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+            return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B);
+        }
+        var (light, dark) = Lum(a) > Lum(b) ? (Lum(a), Lum(b)) : (Lum(b), Lum(a));
+        return (light + 0.05) / (dark + 0.05);
+    }
+
+    [Theory]
+    [InlineData(MentorTheme.Default)]
+    [InlineData(MentorTheme.Dark)]
+    [InlineData(MentorTheme.Minimal)]
+    public void The_message_fields_focus_has_three_to_one_on_the_field_and_on_the_panel(MentorTheme theme)
+    {
+        // Up to 1.5.0 the border was --bm-border-accent, the accent at 30%: 1.52:1 on the field in the default theme, the
+        // first place the focus goes when the panel opens.
+        var rule = Block(Css, ".bm-input-wrap:focus-within");
+        var variable = Regex.Match(rule, @"border-color:\s*var\((--bm-[a-z0-9-]+)\)");
+        variable.Success.Should().BeTrue("the focused field's border should be a variable of the themes");
+
+        var field = Rgba(Var(theme, "--bm-bg-elevated"));
+        var border = Over(Rgba(Var(theme, variable.Groups[1].Value)), field);
+        Contrast(border, field).Should().BeGreaterThanOrEqualTo(3, "{0}: on the field", theme);
+        foreach (var page in new[] { (1d, 1d, 1d, 1d), (0d, 0d, 0d, 1d) })
+            Contrast(border, Over(Rgba(Panel(theme)), page)).Should().BeGreaterThanOrEqualTo(3, "{0}: on the panel", theme);
+    }
+
     /// <summary>The XML summary of a <c>MentorTheme</c> member, as one line of text.</summary>
     private static string Summary(MentorTheme theme)
     {
@@ -547,5 +604,21 @@ public sealed class CssVariableContractTests
 
         // _content/<PackageId>/: the folder name is the package id.
         string.Join(", ", referenced).Should().Be(RepoFiles.Abstractions);
+    }
+
+    [Fact]
+    public void On_a_narrow_screen_the_panel_is_as_tall_as_the_visual_viewport_and_starts_at_its_top()
+    {
+        // BUG-283: the variables MentorAgent.followKeyboard sets; their fallbacks are the whole screen of BUG-253.
+        var panel = Block(Block(Css, "@media (max-width: 480px)"), ".bm-root .bm-panel");
+        string Value(string property) => Normalise(
+            Regex.Match(panel, $@"(?m)^\s*{property}\s*:\s*([^;]+);").Groups[1].Value);
+
+        Value("inset").Should().Be(Normalise("var(--bm-vv-top, 0px) 0 auto 0 !important"));
+        Value("height").Should().Be(Normalise("var(--bm-vv-height, 100%)"));
+        Value("max-height").Should().Be("none");
+        // Declared, as every variable read is: the values before MentorAgent.followKeyboard writes its own on <html>.
+        Declarations(Block(Block(Css, "@media (max-width: 480px)"), ":root")).Should().BeEquivalentTo(
+            new Dictionary<string, string> { ["--bm-vv-top"] = "0px", ["--bm-vv-height"] = "100%" });
     }
 }

@@ -26,6 +26,7 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
     private readonly List<Mcp.IMcpSession> _ownedSessions = [];
     private readonly Mcp.McpClientPool? _pool;
     private readonly Mcp.IMcpSessionFactory _factory;
+    private readonly Mcp.McpToolInventory? _inventory;
 
     private readonly HashSet<string> _readOnly = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _notReadOnly = new(StringComparer.OrdinalIgnoreCase);
@@ -50,6 +51,15 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
     /// </summary>
     internal IReadOnlyDictionary<string, string> ServerOfTool => _serverOf;
 
+    private readonly Dictionary<string, string[]> _rolesOf = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Story 760 — the roles of each tool of the last build that its server's <see cref="Models.MentorMcpServer.Tools"/>
+    /// gives any, by the tool's name: those of the tool the coordinator keeps, the first server's, as
+    /// <see cref="ServerOfTool"/>. A tool not in it requires none.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string[]> RolesOfTool => _rolesOf;
+
     public McpToolsBuilder(
         IOptions<MentorOptions> options,
         IMentorStateService stateService,
@@ -57,7 +67,8 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
         ILoggerFactory loggerFactory,
         ILogger<McpToolsBuilder> logger,
         Mcp.McpClientPool? pool = null,
-        Mcp.IMcpSessionFactory? factory = null)
+        Mcp.IMcpSessionFactory? factory = null,
+        Mcp.McpToolInventory? inventory = null)
     {
         _options = options.Value;
         _stateService = stateService;
@@ -66,6 +77,7 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
         _logger = logger;
         _pool = pool;
         _factory = factory ?? new Mcp.McpSessionFactory(loggerFactory);
+        _inventory = inventory;
     }
 
     // ── Build ──────────────────────────────────────────────────────────────────
@@ -92,6 +104,7 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
         _readOnly.Clear();
         _notReadOnly.Clear();
         _serverOf.Clear();
+        _rolesOf.Clear();
 
         if (_options.McpServers is not { Length: > 0 })
             return tools;
@@ -120,6 +133,9 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
 
                 var mcpTools = session.Tools;
                 int addedCount = 0;
+                var rulesOf = RulesByName(server);
+                var ruled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var found = new List<Mcp.McpToolInventory.Tool>();
 
                 foreach (var tool in mcpTools)
                 {
@@ -127,6 +143,11 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
                     if (server.AllowedTools is { Length: > 0 } &&
                         !server.AllowedTools.Contains(tool.Name, StringComparer.OrdinalIgnoreCase))
                         continue;
+
+                    // Story 760 — the tool's own rules, by its name ignoring case; null follows the server.
+                    var rules = rulesOf?.GetValueOrDefault(tool.Name);
+                    if (rules is not null) ruled.Add(tool.Name);
+                    var confirmed = rules?.RequiresConfirmation ?? server.RequiresConfirmation;
 
                     // BUG-246 — before any registration below: a name already taken is never the server's.
                     if (reserved is not null && reserved.Contains(tool.Name))
@@ -142,19 +163,36 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
                     // Roadmap #16 — MCP tools live outside the discovery cache, so a server marked
                     // RequiresConfirmation registers its tool names with the shared confirmation
                     // builder. From there they are gated exactly like a [MentorAction] confirmation,
-                    // in both HITL modes.
-                    if (server.RequiresConfirmation)
+                    // in both HITL modes. Story 760 — the tool's own rule decides, either way.
+                    if (confirmed)
                         _confirmations.RegisterApprovalRequired(tool.Name);
 
                     tools.Add(tool);
-                    _serverOf.TryAdd(tool.Name, server.Name);
+                    if (_serverOf.TryAdd(tool.Name, server.Name)
+                        && rules?.RequiredRoles is { Length: > 0 } roles)
+                        _rolesOf[tool.Name] = roles;
+                    found.Add(new(tool.Name, [.. rules?.RequiredRoles ?? []], confirmed, rules?.ReadOnly));
                     addedCount++;
 
-                    if (!server.RequiresConfirmation && session.ReadOnlyToolNames.Contains(tool.Name))
+                    // Story 760 — the application's word on reading wins over the server's readOnlyHint; a
+                    // confirmation makes any read-only claim void, as for an action.
+                    if (!confirmed && (rules?.ReadOnly ?? session.ReadOnlyToolNames.Contains(tool.Name)))
                         _readOnly.Add(tool.Name);
                     else
                         _notReadOnly.Add(tool.Name);
                 }
+
+                // Story 760 — a rule for a tool the server does not offer, or AllowedTools leaves out, is most often a
+                // typo or a tool renamed on the server: it decides nothing, and says so once per connection.
+                foreach (var name in rulesOf?.Keys.Where(n => !ruled.Contains(n)) ?? [])
+                    _logger.LogWarning(
+                        "[MentorAgent:MCP] Server '{Name}' has rules for a tool named '{Tool}' in its Tools, but does not " +
+                        "offer such a tool, or its AllowedTools leaves it out: the rules have no effect.",
+                        server.Name, name);
+
+                // Story 760 slice C — what IMentorActionCatalog.GetMcpTools() lists for this server, until the next
+                // connection to it finds something else.
+                _inventory?.Record(server.Name, [.. found]);
 
                 _stateService.NotifyMcpServerStatusChanged(server.Name, connected: true);
                 _logger.LogInformation(
@@ -171,6 +209,21 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
         }
 
         return tools;
+    }
+
+    /// <summary>
+    /// Story 760 — the server's <see cref="Models.MentorMcpServer.Tools"/> by name ignoring case, as
+    /// <see cref="Models.MentorMcpServer.AllowedTools"/> is read: the configuration binder builds a map that minds case.
+    /// Two names alike but for case stop the start in <see cref="MentorOptions.Validate"/>; here the first is kept.
+    /// </summary>
+    private static Dictionary<string, Models.MentorMcpToolRules>? RulesByName(Models.MentorMcpServer server)
+    {
+        if (server.Tools is not { Count: > 0 } tools) return null;
+        var byName = new Dictionary<string, Models.MentorMcpToolRules>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, rules) in tools)
+            if (!string.IsNullOrWhiteSpace(name) && rules is not null)
+                byName.TryAdd(name, rules);
+        return byName;
     }
 
     // ── Transport creation ─────────────────────────────────────────────────────

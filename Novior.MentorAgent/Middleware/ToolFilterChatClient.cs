@@ -53,6 +53,9 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     private readonly int _maxTools;
     private readonly ILogger _logger;
 
+    /// <summary>749 — whether the first call may be required with this pipeline's provider.</summary>
+    private readonly RequiredToolChoice _requiredChoice;
+
     /// <summary>
     /// Which actions may travel on a turn where none cleared the threshold: those that need no
     /// confirmation and no role — and, from an MCP server, only those it marks read-only (BUG-106). Null in
@@ -217,7 +220,8 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
         Func<string, bool>? isForcibleAction = null,
         string? navigationTool = null,
         Func<string, Core.RequestShape, CancellationToken, Task<Core.RequestKind?>>? classify = null,
-        IReadOnlySet<string>? forcedCompanionTools = null) : base(innerClient)
+        IReadOnlySet<string>? forcedCompanionTools = null,
+        Func<bool>? requiredChoiceRefused = null) : base(innerClient)
     {
         _isZeroMatchEligible = isZeroMatchEligible;
         _isForcibleRead      = isForcibleRead;
@@ -234,6 +238,7 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
         _minScore = minScore;
         _maxTools = maxTools < 1 ? 1 : maxTools;
         _logger = logger;
+        _requiredChoice = new RequiredToolChoice(requiredChoiceRefused ?? (() => false), logger);
         _filterHosted   = filterHosted;
         _hostedMinScore = hostedMinScore ?? DefaultHostedMinScore;
         _maxHostedCalls = maxHostedCalls;
@@ -672,7 +677,7 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
                 hostedMatched.Count, hosted.Count, _minScore);
 
             return forced is not null
-                ? Forced(options!, forced, _turnHostedNotice)
+                ? Forced(options!, forced, _turnHostedNotice, _requiredChoice.Allowed())
                 : CloneWithTools(options!, filtered, _turnHostedNotice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -691,12 +696,18 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     /// <summary>
     /// The first request of a turn with only <paramref name="tools"/> declared and a call to one of them required.
     /// The page's UI actions are not among them. The marker is read and removed in <see cref="UIActionsMiddleware"/>. Also the
-    /// forced read without filtering (<see cref="ForcedReadChatClient"/>).
+    /// forced read without filtering (<see cref="ForcedReadChatClient"/>). With <paramref name="required"/> false, for a
+    /// provider that refuses a required tool choice (<see cref="RequiredToolChoice"/>), the same tools are declared and
+    /// the call is asked for in the request's instructions instead of required.
     /// </summary>
-    internal static ChatOptions Forced(ChatOptions options, List<AITool> tools, string? notice)
+    internal static ChatOptions Forced(ChatOptions options, List<AITool> tools, string? notice, bool required = true)
     {
-        var first = CloneWithTools(options, tools, notice);
-        first.ToolMode = ChatToolMode.RequireAny;
+        var asked = required ? notice
+            : string.IsNullOrEmpty(notice) ? RequiredToolChoice.Notice(tools) : notice + "\n\n" + RequiredToolChoice.Notice(tools);
+        var first = CloneWithTools(options, tools, asked);
+        first.ToolMode = required ? ChatToolMode.RequireAny : ChatToolMode.Auto;
+        // The marker says a reply without a call ignored the requirement: a call only asked for may be left unmade.
+        if (!required) return first;
         first.AdditionalProperties ??= [];
         first.AdditionalProperties[ForcedCallKey] = true;
         return first;
@@ -723,7 +734,7 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
 
         _logger.LogDebug("[MentorAgent] Tool filtering: the message asks to go to a page — the first call must navigate ({Name}).",
             navigation.Name);
-        return Forced(options, [navigation], null);
+        return Forced(options, [navigation], null, _requiredChoice.Allowed());
     }
 
     /// <summary>

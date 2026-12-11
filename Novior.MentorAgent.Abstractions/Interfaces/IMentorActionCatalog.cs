@@ -9,8 +9,9 @@ namespace Novior.MentorAgent.Abstractions.Interfaces;
 /// <para>
 /// It says what MentorAgent's own rules decide: the roles, the confirmation, the <c>RequiresApproval</c> predicate,
 /// <c>McpCallerPrincipal</c>. An <see cref="IMentorActionPolicy"/> may still leave an action out for one user.
-/// The tools of the MCP servers the application consumes, and those of an agent source, are not in it. A member
-/// added to this interface in a later version comes with a default implementation.
+/// The tools of the MCP servers the application consumes are not among its actions: <see cref="GetMcpTools"/> lists
+/// them. Those of an agent source are not in it. A member added to this interface in a later version comes with a
+/// default implementation.
 /// </para>
 /// </summary>
 public interface IMentorActionCatalog
@@ -35,4 +36,18 @@ public interface IMentorActionCatalog
     /// send their pages. A catalogue written before this member returns none.
     /// </summary>
     IReadOnlyList<MentorPageInfo> GetPages() => [];
+
+    /// <summary>
+    /// The tools of the MCP servers the application consumes (<c>McpServers</c>), as MentorAgent offers them to the
+    /// model, with the rules the library applies to each: server by server in the order of the configuration, and each
+    /// server's in the order it gives them. Left out: a tool its server's <c>AllowedTools</c> leaves out, and one with
+    /// the name of a tool of MentorAgent's or of an action of the application, which the library never offers.
+    /// <para>
+    /// A name that two servers give is listed with each, and the first in this list is the one the agent calls: the
+    /// others are never offered. A server is listed once a session has connected to it, with the tools that connection
+    /// found, until another connection finds others; a connection that fails keeps what the last one found. Before the
+    /// first, it lists nothing. Decided again at every call. A catalogue written before this member returns none.
+    /// </para>
+    /// </summary>
+    IReadOnlyList<MentorMcpToolInfo> GetMcpTools() => [];
 }

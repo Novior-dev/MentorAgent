@@ -155,6 +155,9 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<MentorActionPolicies>();
         services.TryAddSingleton<MentorActionGovernance>();
         services.TryAddSingleton<IMentorActionCatalog, MentorActionCatalog>();
+        // Story 1943 — the remote agents of the options and those the agent sources declare.
+        services.TryAddSingleton<MentorAgentCatalog>();
+        services.TryAddSingleton<IMentorAgentCatalog>(sp => sp.GetRequiredService<MentorAgentCatalog>());
         // Story 1288, slice C — the names of the UI actions every page of the process declared, for the catalogue.
         services.TryAddSingleton<MentorPageActionTrace>();
         // Story 1635 — the pages of the application, from its routes and from its WebAssembly clients, for the AutoMentor.
@@ -166,6 +169,8 @@ public static class ServiceCollectionExtensions
         // runtime. TryAdd: the hub of Novior.MentorAgent.Server runs them in its WebAssembly client.
         services.TryAddSingleton<MentorRecipeRegistry>();
         services.TryAddScoped<IMentorRecipeRunner, MentorHostRecipeRunner>();
+        // BUG-287 — the recipes a run of this session found broken: off here at once, for everyone after three users.
+        services.TryAddScoped<MentorRecipeSessionOff>();
 
         // Wave 5 #16 — single source of truth for "does this tool need approval, and what does the
         // banner say?", shared by the middleware (blocking flow), the orchestrator (native AF flow)
@@ -195,6 +200,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IMcpSessionFactory>(sp =>
             new McpSessionFactory(sp.GetRequiredService<ILoggerFactory>()));
         services.TryAddSingleton<McpClientPool>();
+        // Story 760 slice C — what each server's last connection found, for IMentorActionCatalog.GetMcpTools().
+        services.TryAddSingleton<McpToolInventory>();
 
         // C3 — one coordinator built at start-up so the first visitor does not pay for the
         // catalogue embeddings, the MCP connections and the agent cards. Registered always and

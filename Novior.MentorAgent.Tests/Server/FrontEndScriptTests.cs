@@ -291,6 +291,31 @@ public sealed class FrontEndScriptTests
         site.Observer.Steps("write_note").Should().Equal(["Allowed/allowed", "Executed/completed"]);
     }
 
+    [BrowserFact]
+    [Trait("Rule", "recipe.front-end")]
+    public async Task A_front_end_that_left_the_page_of_the_recipe_runs_nothing_and_answers_wrong_page()
+    {
+        // BUG-286 — the server still has the page the context said; the browser is on another one.
+        await using var site = await OpenAsync();
+        site.Chat.CallTool("write_note", new { note = "Ring twice", title = "Weekly" }).Say("I could not.");
+        await site.EvalAsync("history.pushState({}, '', '/front/orders'); true");
+
+        await site.EvalAsync("window.front.send('Write the note'); true");
+
+        var until = DateTime.UtcNow + Wait;
+        do
+        {
+            await site.Backend.Services.GetRequiredService<MentorActionDecisions>().FlushAsync();
+            if (site.Observer.Steps("write_note").Count >= 2 || DateTime.UtcNow > until) break;
+            await Task.Delay(100);
+        } while (true);
+        site.Observer.Steps("write_note").Should().Equal(["Allowed/allowed", "Failed/element-missing"]);
+        site.Observer.Seen.Single(d => d.Outcome == Novior.MentorAgent.Abstractions.Models.MentorActionOutcome.Failed)
+            .Detail.Should().Be("step 1: wrong-page");
+        (await site.TextAsync("document.getElementById('state').textContent")).Should().BeNullOrEmpty("nothing ran on the page left");
+        site.Backend.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("write_note").Should().BeFalse("the recipe works");
+    }
+
     // ── Story 1290: the assistant turned off or on ───────────────────────────
 
     [BrowserFact]

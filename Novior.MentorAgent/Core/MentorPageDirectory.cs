@@ -12,8 +12,21 @@ namespace Novior.MentorAgent.Core;
 /// Story 1640 — and what the widget observed of each page in the users' browsers (<see cref="Observe"/>): an element
 /// is the pages' only once two users saw it the same (<c>page.observe-shared</c>). Structure only, kept in memory.
 /// </summary>
-internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogger<MentorPageDirectory>? logger = null)
+internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogger<MentorPageDirectory>? logger = null,
+    TimeProvider? time = null)
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    /// <summary>
+    /// BUG-291 — how long an element waits for a second user: past it, it waits again from the start, and the next user
+    /// who sees it is the first again. A connection that sent elements nobody else sees does not keep them for ever.
+    /// </summary>
+    internal static readonly TimeSpan WaitingFor = TimeSpan.FromHours(24);
+
+    /// <summary>BUG-291 — the most elements one user, or one connection without a user, has waiting for a second user.</summary>
+    internal const int MaxWaitingPerViewer = 500;
+
+    private readonly Dictionary<long, int> _waitingBy = [];
     internal enum PageOrigin { Host, Client, Manifest }
 
     /// <summary>
@@ -33,7 +46,7 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
     internal const int SharedAfter = 2;
 
     /// <summary>An element seen by one user so far: who, as a hash, never the connection or the name.</summary>
-    private sealed record Waiting(MentorUiManifest.Element Element, long Viewer);
+    private sealed record Waiting(MentorUiManifest.Element Element, long Viewer, DateTimeOffset At);
 
     private static readonly byte[] Salt = RandomNumberGenerator.GetBytes(32);
     private readonly Dictionary<string, OrderedDictionary<string, MentorUiManifest.Element>> _observed = new(StringComparer.OrdinalIgnoreCase);
@@ -60,6 +73,8 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
     /// <summary>
     /// The pages, in the order first seen: the host's, then those of its clients, then those only the manifest has
     /// (a WebAssembly client's that has not sent its pages yet), within <see cref="MentorPageRoutes.MaxPages"/>.
+    /// BUG-292: the pages a client sent never push out those of the host or of the manifest, which the application
+    /// itself describes; a client's page the manifest has is kept as the manifest's, the others share what room is left.
     /// </summary>
     internal IReadOnlyList<Page> Pages()
     {
@@ -69,7 +84,17 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
             var scans = new Dictionary<string, MentorUiManifest.Page>(StringComparer.OrdinalIgnoreCase);
             foreach (var scan in _manifest) scans.TryAdd(scan.Route, scan);
 
-            var pages = _pages.Select(p => new Page(p.Route, p.Component, p.Origin, scans.GetValueOrDefault(p.Route), ObservedOf(p.Route))).ToList();
+            var host = _pages.Where(p => p.Origin == PageOrigin.Host).Select(p => p.Route).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var described = scans.Keys.Count(route => !host.Contains(route));
+            var room = Math.Max(0, MentorPageRoutes.MaxPages - host.Count - described);
+
+            var pages = new List<Page>();
+            foreach (var p in _pages)
+            {
+                var scan = scans.GetValueOrDefault(p.Route);
+                if (p.Origin == PageOrigin.Client && scan is null && room-- <= 0) continue;
+                pages.Add(new Page(p.Route, p.Component, p.Origin, scan, ObservedOf(p.Route)));
+            }
             foreach (var scan in _manifest)
             {
                 if (pages.Count >= MentorPageRoutes.MaxPages) break;
@@ -117,7 +142,8 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
     /// kept; each element is checked as the manifest's are (<c>page.observe-values</c>). An element is the page's once
     /// <see cref="SharedAfter"/> users saw it the same, and until then waits in memory (<c>page.observe-shared</c>); in an
     /// app with one user, <paramref name="oneUser"/> (MAUI Hybrid, on the user's own device), at once. The log never has
-    /// the path or a text of the page. False: the browser stops observing (off, or past a limit).
+    /// the path or a text of the page. False: the browser stops observing (off, past one of its limits, or past one of the
+    /// application's, where nothing more would be kept).
     /// </summary>
     internal bool Observe(string? path, IEnumerable<PageObservedElement?>? elements, long viewer, int report, string? limit = null,
         bool oneUser = false)
@@ -152,6 +178,8 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
                           .Select(e => e.Selector).ToHashSet(StringComparer.Ordinal) ?? [];
             if (!_observed.TryGetValue(route, out var observed)) _observed[route] = observed = new(StringComparer.Ordinal);
             int added = 0, waiting = 0;
+            // BUG-274 — past a limit of the application nothing more is kept: the browser is told to stop, as it is past its own.
+            var full = false;
             foreach (var sent in (elements ?? []).Take(MentorUiManifest.MaxElementsPerPage))
             {
                 if (sent is null) continue;
@@ -159,28 +187,38 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
                 var element = MentorUiManifest.FromScan(sent.Element, sent.Role, sent.Label, sent.Type, null, sent.Form,
                     sent.Selector, null, null, false, false, false, out _);
                 if (element is null || scanned.Contains(element.Selector) || observed.ContainsKey(element.Selector)) continue;
+                // BUG-290: a label or a form may hold a record ("Order 1002", a customer's name). They serve only to tell
+                // whether two users saw the same element, which their fingerprints tell as well: no text of the page is kept.
+                element = element with { Label = Fingerprint(element.Label), Form = Fingerprint(element.Form) };
                 // BUG-256: a selector with anything of the page in it (an id, a class, a name…) is left out, whoever sent it.
                 if (!MentorUiManifest.IsObservedSelector(element.Selector)) continue;
 
                 var key = route + "\u0000" + Key(element);
+                var now = _time.GetUtcNow();
                 if (oneUser) { }
-                else if (!_waiting.TryGetValue(key, out var first))
+                else if (!_waiting.TryGetValue(key, out var first) || now - first.At > WaitingFor)
                 {
-                    if (_waiting.Count >= MaxWaiting)
+                    // BUG-291: one that waited too long starts over, as this user's.
+                    if (first is not null) Forget(key, first);
+                    if (_waiting.Count >= MaxWaiting) ForgetExpired(now);
+                    if (_waiting.Count >= MaxWaiting || _waitingBy.GetValueOrDefault(viewer) >= MaxWaitingPerViewer)
                     {
                         WarnObserveLimit();
+                        full = true;
                         continue;
                     }
-                    _waiting[key] = new Waiting(element, viewer);
+                    _waiting[key] = new Waiting(element, viewer, now);
+                    _waitingBy[viewer] = _waitingBy.GetValueOrDefault(viewer) + 1;
                     waiting++;
                     continue;
                 }
                 else if (first.Viewer == viewer) continue;
                 // SharedAfter = 2: the second user who sees it the same makes it the page's.
-                else _waiting.Remove(key);
+                else Forget(key, first);
                 if (observed.Count >= MentorUiManifest.MaxElementsPerPage)
                 {
                     WarnObserveLimit();
+                    full = true;
                     continue;
                 }
                 observed[element.Selector] = element;
@@ -189,7 +227,7 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
             if (added > 0 || waiting > 0)
                 logger?.LogDebug("[MentorAgent] page.observe: {Route}: {Added} element(s) observed by more than one user, {Waiting} waiting for another.",
                     route, added, waiting);
-            return limit is null;
+            return limit is null && !full;
         }
     }
 
@@ -212,6 +250,31 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
 
     private IReadOnlyList<MentorUiManifest.Element> ObservedOf(string route)
         => _observed.TryGetValue(route, out var observed) ? [.. observed.Values] : [];
+
+    /// <summary>
+    /// BUG-290 — what is kept of an observed label or form: 16 hexadecimal characters of an HMAC with a key of this process,
+    /// the same for the same text, and nothing of the text. Null stays null.
+    /// </summary>
+    internal static string? Fingerprint(string? text)
+        => text is null ? null : Convert.ToHexString(HMACSHA256.HashData(Salt, Encoding.UTF8.GetBytes("label\u0000" + text)))[..16];
+
+    /// <summary>An element that no longer waits: shared, or waiting too long; one less for its user.</summary>
+    private void Forget(string key, Waiting waiting)
+    {
+        _waiting.Remove(key);
+        if (_waitingBy.TryGetValue(waiting.Viewer, out var count))
+        {
+            if (count <= 1) _waitingBy.Remove(waiting.Viewer);
+            else _waitingBy[waiting.Viewer] = count - 1;
+        }
+    }
+
+    /// <summary>BUG-291 — at the bound of all the elements waiting, those that waited too long go first.</summary>
+    private void ForgetExpired(DateTimeOffset now)
+    {
+        foreach (var (key, waiting) in _waiting.Where(w => now - w.Value.At > WaitingFor).ToList())
+            Forget(key, waiting);
+    }
 
     private static string Key(MentorUiManifest.Element e)
         => string.Join("\u0000", e.Tag, e.Role, e.Label, e.Type, e.Form, e.Selector);

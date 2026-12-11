@@ -146,9 +146,11 @@ async function choose(el, label, t) {
     const listId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
     const until = Date.now() + t.wait;
     while (Date.now() < until) {
+      // Without aria-controls the options are looked for in the whole page, where libraries often put them; never
+      // inside data-mentor-exclude (BUG-288), as no other step reads there.
       const scope = (listId && document.getElementById(listId)) || document;
       const option = Array.from(scope.querySelectorAll('[role="option"]'))
-        .find(o => (o.textContent || '').trim().toLowerCase() === wanted && !hidden(o) && !disabled(o));
+        .find(o => (o.textContent || '').trim().toLowerCase() === wanted && !excluded(o) && !hidden(o) && !disabled(o));
       if (option) {
         option.click();
         return null;
@@ -228,6 +230,7 @@ async function row(step, t) {
   if (!step.target) return null;
   const target = found.querySelector(step.target);
   if (!target) return 'missing';
+  if (excluded(target)) return 'excluded'; // BUG-288: a target inside data-mentor-exclude, in a row that is not
   if (hidden(target)) return 'hidden';
   if (disabled(target)) return 'disabled';
   target.click();

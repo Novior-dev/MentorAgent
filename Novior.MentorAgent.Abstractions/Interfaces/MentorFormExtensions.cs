@@ -22,8 +22,9 @@ public static class MentorFormExtensions
     /// <para>
     /// A sensitive field is never offered unless <see cref="MentorFormOptions.IncludeSensitive"/> names it: a property
     /// with <c>[DataType(DataType.Password)]</c>, <c>[DataType(DataType.CreditCard)]</c> or
-    /// <c>[PasswordPropertyText]</c>, or whose name says it holds a password, a secret, a token, a PIN, a card's number or
-    /// code, an IBAN or a one-time code. In the page, a password field is never written either, whatever its property.
+    /// <c>[PasswordPropertyText]</c>, with or without <c>true</c> (only <c>[PasswordPropertyText(false)]</c> says it is
+    /// not a password), or whose name says it holds a password, a secret, a token, a PIN, a card's number or code, an
+    /// IBAN or a one-time code. In the page, a password field is never written either, whatever its property.
     /// </para>
     /// <para>
     /// The steps run in the browser through <paramref name="js"/>, the page's own <see cref="IJSRuntime"/>: on Blazor

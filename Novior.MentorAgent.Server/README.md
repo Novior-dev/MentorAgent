@@ -226,8 +226,9 @@ options.HubUrl = "http://localhost:5169/mentor-hub";
 
 ### Option A — SSE (simplest, no library required)
 
-No library required. Six frame types: `chunk` and `completed` carry the answer, `error` reports a
-failure, and `cards`, `navigation` and `confirmationRequired` carry the outcomes that are not text.
+No library required. Eight frame types: `chunk` and `completed` carry the answer, `messageCompleted` ends each of
+its messages, `error` reports a failure, `answering` says who answers (from 1.6.0), and `cards`, `navigation` and
+`confirmationRequired` carry the outcomes that are not text.
 
 Every frame beyond the first three is **additive** — a client that does not recognise a `type`
 ignores it and still receives the whole answer — so the three-frame reader below remains correct
@@ -246,11 +247,13 @@ breaks except those features.
 | Frame | Payload | What it is for |
 |---|---|---|
 | `chunk` | `text`, `aiGenerated` | One streamed fragment of the answer. `aiGenerated` is always `true`: the machine-readable marker of AI-generated text |
+| `messageCompleted` | — | A message ended: close the current bubble, and the next `chunk` opens a new one. A turn can hold more than one message — the explanation before an approval and the reply after it, or the reply the announced-action check doubted and the one its second request wrote. Sent only after a `chunk`; `completed` still ends the turn |
 | `completed` | `aiGenerated` | The **turn** is over. Not merely the current stream: a turn waiting on an approval has not completed |
-| `error` | `message` | The turn failed. Followed by `completed` |
+| `error` | `message`, `code` (optional) | The turn failed. Followed by `completed`. `code` is `assistant.off` (from 1.6.0) when the turn was refused before it reached the model, because the application turned its assistant off; a turn that started and then failed has no `code` |
 | `cards` | `cards[]` | [Generative cards](#generative-ui--cards-level-2) — camelCase, string enums |
 | `navigation` | `url` | The assistant called `navigate_to`. Route however your framework routes |
 | `confirmationRequired` | `actionId`, `tool`, `message` | A gated action is withheld. Answer with `POST /mentor/approve?actionId=…&approved=true|false` — the stream stays open and resumes on your verdict |
+| `answering` | `kind`, `name`, `team` (team members only) | Who answers in this turn, before the text that comes from it (from 1.6.0): `kind` is `coordinator`, `specialist`, `remote` or `teamMember`, as in the hub's `AgentAnswering`. The assistant still writes the reply of a delegated turn: this says where it comes from |
 
 ```javascript
 const response = await fetch('/mentor/chat?message=' + encodeURIComponent(text));
@@ -268,6 +271,7 @@ while (true) {
         if (!line.startsWith('data:')) continue;
         const event = JSON.parse(line.slice(5));
         if (event.type === 'chunk')     appendText(event.text);
+        if (event.type === 'messageCompleted') closeBubble();   // the next chunk starts a new message
         if (event.type === 'completed') finalize();
         if (event.type === 'error')     showError(event.message);
     }
@@ -297,7 +301,7 @@ Requires `options.EnableImageInput = true` and a vision-capable model — see [M
 
 ### Option B — SignalR (full feature set)
 
-All 21 events. SSE covers the six that decide what the user sees; SignalR adds the rest — UI actions,
+All 21 events. SSE covers the seven that decide what the user sees; SignalR adds the rest — UI actions,
 RAG citations, team collaboration, per-action feedback, MCP and hosted-tool status, busy state.
 Choose it when your client drives the page, not only the conversation.
 
@@ -326,6 +330,7 @@ connection.on('ConfirmationRequired', (id, tool, msg) => showConfirmDialog(id, t
 connection.on('NavigationRequested',  url          => router.push(url));
 connection.on('RagSourcesReady',      sources      => showCitations(sources));
 connection.on('TeamMemberSpeaking',   (team, role) => showTeamActivity(team, role));
+connection.on('AgentAnswering',       (kind, name, team) => showAnswerer(kind, name, team));
 connection.on('UIActionRequested',    (name, json) => executeUIAction(name, json));
 connection.on('UIActionExecuting',    name         => onUIActionStart(name));
 connection.on('UIActionCompleted',    name         => onUIActionEnd(name));
@@ -397,13 +402,14 @@ await fetch(`/mentor/approve?actionId=${actionId}&approved=false`, { method: 'PO
 | `GeneratedImages` | `images: string[]` | The provider's hosted image-generation tool produced images | Attach to the message being committed; each entry is a `data:` URI or an absolute URL, ready for `<img src>`. Ignoring the event is safe |
 | `Cards` | `cards: MentorCard[]` | A server-side tool returned generative-UI cards instead of prose | Render them under the reply — fields, accent and buttons. See [Generative UI — cards](#generative-ui--cards-level-2) for the shape and for what a button does. One difference on this transport: the hub uses SignalR's default JSON protocol, so enums arrive as **numbers**: `accent` 0-4 = default, success, warning, danger, info, and action `kind` 0-2 = sendMessage, navigate, uiAction. Only the SSE `cards` frame uses string enums. Ignoring the event loses the cards: the model is told they are already on screen, so it will not repeat their content in text |
 | `TeamMemberSpeaking` | `teamName: string`, `memberRole: string` | A GroupChat team member is speaking | Show "Team analyzing · Data Analyst" in feedback bar |
+| `AgentAnswering` | `kind: string`, `name: string`, `team: string?` | Who answers in this turn, once for each agent and before its text (from 1.6.0). `kind` is `coordinator`, `specialist`, `remote` or `teamMember`; `team` is set only for a team member | Show "OrderAgent is answering" |
 | `UIActionRequested` | `actionName: string`, `parameterJson: string?` | AI invoked a client-side UI action | Execute the registered handler for `actionName` |
 | `UIActionExecuting` | `actionName: string` | UI action started | Optional: show feedback |
 | `UIActionCompleted` | `actionName: string` | UI action completed | Optional: hide feedback |
 | `RecipeRequested` | `runId: string`, `steps: object[]` | A recipe of the page is to run in the browser. Sent only to a client that sent the path of its page with its page context: the Novior.MentorAgent.Blazor WebAssembly client, or a front end with [`/mentor/agent.js`](#recipes-in-react-angular-and-other-front-ends) | Run the steps and answer with `POST /mentor/recipe-result`. Other clients never receive it |
 | `McpServerStatusChanged` | `name: string`, `connected: boolean` | An MCP client server connected (`true`) or failed/disconnected (`false`) | Update the MCP status badge (green/red) for that server |
 | `HostedToolsDeclared` | `flags: number` | **Once on connect**, before any message | Render your capability badge from this rather than mirroring the server's configuration in the client — see [Hosted tools](#hosted-tools-web-search-code-interpreter-file-search-images-remote-mcp). The value is the `MentorHostedTools` bit flags |
-| `AssistantStatus` | `on: boolean` | To every connection, only when the application turns its assistant off or on (an `IMentorAssistantStatus` registered in the server; Novior.MentorAgent README, «Showing that the assistant is off»). Never sent without one | While `false`, disable the input and say the assistant was turned off. The server does not refuse the requests by itself: the switch that turns the assistant off does. Read the value on connect and on reconnect with `GetAssistantStatus`, since this is sent only at a change. `/mentor/agent.js` does both (`assistantIsOn()`, `onAssistantStatus`) |
+| `AssistantStatus` | `on: boolean` | To every connection, only when the application turns its assistant off or on (an `IMentorAssistantStatus` registered in the server; Novior.MentorAgent README, «Showing that the assistant is off»). Never sent without one | While `false`, disable the input and say the assistant was turned off. From 1.6.0 the server refuses every turn while it is off: `Error` on the hub, and over SSE an `error` frame with the `code` `assistant.off`. Read the value on connect and on reconnect with `GetAssistantStatus`, since this is sent only at a change. `/mentor/agent.js` does both (`assistantIsOn()`, `onAssistantStatus`) |
 | *(client)* `onreconnecting` / `onclose` | `error?: Error` | The SignalR client's own callbacks, not hub events: the connection dropped or closed | Clear busy, the streaming text and an open confirmation. The turn in flight is lost with the connection, and the reconnected connection (a new scope) never sends `BusyChanged(false)` for it |
 | *(client)* `onreconnected` | `connectionId?: string` | The SignalR client reconnected — on a **new** connection, with a new conversation | Restore the saved session with `POST /mentor/session` (see [What Novior.MentorAgent.Server exposes](#what-noviormentoragentserver-exposes)) |
 
@@ -412,7 +418,7 @@ await fetch(`/mentor/approve?actionId=${actionId}&approved=false`, { method: 'PO
 | Method | Parameters | Description |
 |--------|-----------|-------------|
 | `UpdatePageContext` | `snapshot: PageContextSnapshot` | Send current page state before each message. Call before `SendMessage` |
-| `ReportPages` | `pages: { route, component }[]` | The client's pages, as its router knows them, once a connection opens. The WebAssembly client of Novior.MentorAgent.Blazor sends them itself. A server with `AutoMentor.Enabled` lists them; one with it off ignores them. A route starts with `/`; a route or a component of another shape is not listed (Novior.MentorAgent README, «Pages from your routes») |
+| `ReportPages` | `pages: { route, component }[]` | The client's pages, as its router knows them, once a connection opens. The WebAssembly client of Novior.MentorAgent.Blazor sends them itself. A server with `AutoMentor.Enabled` lists them; one with it off ignores them. In an application that signs its users in, a connection with nobody signed in adds no page (from 1.6.0). A route starts with `/`; a route or a component of another shape is not listed (Novior.MentorAgent README, «Pages from your routes») |
 | `ReportObservedPage` | `path: string`, `elements: { element, role, label, type, form, selector }[]`, `limit: string \| null` → `boolean` | What the widget observed of the page at `path`: the WebAssembly client of Novior.MentorAgent.Blazor sends it itself. Structure only, no field for a value. A server with `AutoMentor.Enabled` and `ObservePages` keeps an element once two users saw it the same, checks each as a manifest's and never keeps the path. Answers whether to go on: `false` when the observation is off or past a limit (200 messages a connection); `limit` names the browser's own limit on its last message (Novior.MentorAgent README, «What the users' browsers show») |
 | `GetAssistantStatus` | → `boolean` | Whether the application's assistant is on: `true` when it registers no `IMentorAssistantStatus`. Call it once a connection opens, and at every reconnection; the changes then come as `AssistantStatus`. The WebAssembly client of Novior.MentorAgent.Blazor and `/mentor/agent.js` call it themselves |
 | `SendMessage` | `text: string`, `attachments: MentorAttachment[] \| null` | Send a user message to the AI. `attachments` carries images for a multimodal turn. For a text-only turn pass `null` (or `[]`). The argument is **required on the wire**, see the note below. Each item is `{ mimeType, dataBase64? , url?, fileName? }` — exactly one of `dataBase64` / `url`. An image-only turn (empty `text`) is valid |
@@ -1205,6 +1211,7 @@ connection.On<string, string, string>("ConfirmationRequired", async (id, tool, m
 connection.On<string>("NavigationRequested", url => Console.WriteLine($"Navigate: {url}"));
 connection.On<JsonElement[]>("RagSourcesReady", s => Console.WriteLine($"{s.Length} sources"));
 connection.On<string, string>("TeamMemberSpeaking", (t, r) => Console.WriteLine($"[{t}] {r}"));
+connection.On<string, string, string?>("AgentAnswering", (kind, name, team) => Console.WriteLine($"{name} ({kind}) is answering"));
 connection.On<string, string?>("UIActionRequested", (name, json) => Console.WriteLine($"UI: {name}({json})"));
 connection.On<string, bool>("McpServerStatusChanged", (name, ok) => Console.WriteLine($"MCP {name}: {(ok ? "online" : "offline")}"));
 
@@ -1226,7 +1233,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
 
 ```html
 <script type="module">
-  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.5.0';
+  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.6.0';
 
   const connection = new signalR.HubConnectionBuilder()
     .withUrl('https://api.example.com/mentor-hub', { accessTokenFactory: () => token() })
@@ -1258,7 +1265,8 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
   `mentor.report()` sends them again after a navigation. `/orders/:id` is `/orders/{id}`, `:id?` is `{id?}`, `*` and
   `**` are a catch-all; an entry is a string or `{ route, component }`. Without `routes`, the path of the page and its
   links of the same origin are sent, without query or fragment, and none inside `data-mentor-exclude`. A server with
-  `AutoMentor.Enabled` lists them as the pages of a client.
+  `AutoMentor.Enabled` lists them as the pages of a client; in an application that signs its users in, only from a
+  connection with a signed-in user (from 1.6.0, BUG-292).
 - **The router's own routes.** `routes` also takes the configuration the router is given: Angular's `Routes`
   (`attach(connection, { routes })`, the array given to `provideRouter`) or React Router's route objects. A child's
   `path` is under its parent's, unless it starts with `/`; an entry with `children` is not a page itself, its children
@@ -1269,7 +1277,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
   The script has the CORS of the hub: the host's `app.UseCors(...)` (see [CORS](#cors--required-for-cross-origin-clients)),
   and a `RequireCors` given to `configureTransports`. It is served to anyone, also when the hub requires a user: it is
   the library's code, and a browser loads a module without the front end's token.
-- **The cache.** The address with the package's version (`?v=1.5.0`) is cached for a year; any other is checked with
+- **The cache.** The address with the package's version (`?v=1.6.0`) is cached for a year; any other is checked with
   the server each time. Change the `?v=` with the package.
 - **The assistant turned off.** When the application turns its assistant off (an `IMentorAssistantStatus` registered
   in the server), `mentor.assistantIsOn()` is `false`: read with `GetAssistantStatus` when `attach` runs and at every
@@ -2114,7 +2122,7 @@ public class FullDemoPage { }
 
 The AI calls `navigate_to("/orders")` automatically after relevant actions, or when the user asks to go to a page by name.
 
-> **`HasUIActions` on a headless server.** `navigate_to` waits for `PageContext.SignalReady()` only when the page runs in the same process as the turn — a Blazor Server circuit or a MAUI Blazor Hybrid app. A turn that arrives over the SignalR hub (WebAssembly, React, a MAUI app with its own native UI…), SSE or A2A has no page there, so nothing on the server could ever signal "ready": `navigate_to` does not wait (a Debug log records it) and returns at once. The new page's UI actions reach the model with the client's next `UpdatePageContext` snapshot — that is, on the user's next message. Setting `HasUIActions` costs nothing here, so one `[MentorPage]` class can serve both a Blazor Server host and headless clients.
+> **`HasUIActions` on a headless server.** `navigate_to` waits for `PageContext.SignalReady()` only when the page runs in the same process as the turn — a Blazor Server circuit or a MAUI Blazor Hybrid app. A turn that arrives over the SignalR hub (WebAssembly, React, a MAUI app with its own native UI…) has no page there, so nothing on the server could ever signal "ready": `navigate_to` does not wait (a Debug log records it) and returns at once. The new page's UI actions reach the model with the client's next `UpdatePageContext` snapshot — that is, on the user's next message. A turn over SSE (`POST /mentor/chat`) or A2A carries no page context, so it is offered no UI action and `navigate_to` does not wait. Setting `HasUIActions` costs nothing here, so one `[MentorPage]` class can serve both a Blazor Server host and headless clients.
 
 ---
 
@@ -2180,8 +2188,9 @@ public class MyVectorDbSource : IMentorRagSource
 
 Every reply is streamed token by token — there is nothing to enable. Over **SSE** each chunk arrives as
 a `data:` line; over **SignalR** as a `StreamingChunk` event. Your client appends chunks to the current
-bubble and re-renders; the same `CancellationToken` runs through the whole pipeline (RAG, LLM call,
-tool execution), so stopping a turn really stops the work rather than just hiding the output.
+bubble and re-renders, and closes the bubble on `messageCompleted` (SSE) or `StreamingCompleted` (SignalR);
+the same `CancellationToken` runs through the whole pipeline (RAG, LLM call, tool execution), so stopping
+a turn really stops the work rather than just hiding the output.
 
 ```ts
 // SSE — the whole streaming client
@@ -2194,6 +2203,7 @@ for (;;) {
     if (!line.startsWith('data: ')) continue;
     const evt = JSON.parse(line.slice(6));
     if (evt.type === 'chunk') appendToCurrentBubble(evt.text);
+    if (evt.type === 'messageCompleted') closeCurrentBubble();
   }
 }
 ```
@@ -2671,6 +2681,39 @@ refused: an error frame, a failed task, an `isError` result, an empty tool list.
 `GET /mentor/session` names its tenant, and `POST /mentor/session` restores it only into a connection of the same
 tenant: otherwise a 400, and the conversation in place is untouched. The MCP server's rate limit counts each
 tenant's callers apart.
+
+**Who owns an MCP session.** From 1.6.0 (`ModelContextProtocol` 2.4.1) an MCP session belongs to the user who opened
+it, known by the first of these claims: `ClaimTypes.NameIdentifier`, `sub`, `ClaimTypes.Upn`. Every later request on
+the session must come from the same user — the same claim type, value and issuer — or it gets `403 Forbidden`, so a
+signed-in user can no longer use or end another user's session by learning its `Mcp-Session-Id` (BUG-296). Roles
+were always decided per request, by `McpCallerPrincipal`. Callers with nobody signed in still get a session when the
+endpoint lets them in, and cannot use a signed-in user's.
+
+**A signed-in caller with none of the three claims gets `403` on `initialize`**, and no session. Windows
+authentication signs users in that way (a name, no `NameIdentifier`), and API-key or header schemes often do. Have
+your authentication scheme issue one of the claims, or add it with an `IClaimsTransformation`. Its value must be the
+same on every request and different for each user, and never copied from a header the caller writes. With Windows
+authentication the account name (`DOMAIN\user`) is such a value; with an API key, the id of the client the scheme
+validated.
+
+```csharp
+builder.Services.AddTransient<IClaimsTransformation, McpUserIdClaimsTransformation>();
+
+public sealed class McpUserIdClaimsTransformation : IClaimsTransformation
+{
+    public Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
+    {
+        // Windows authentication: the account name (DOMAIN\user) is stable and unique.
+        if (principal.Identity is ClaimsIdentity { IsAuthenticated: true } identity
+            && identity.FindFirst(ClaimTypes.NameIdentifier) is null
+            && identity.FindFirst(ClaimTypes.Name) is { } name)
+        {
+            identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, name.Value, name.ValueType, name.Issuer));
+        }
+        return Task.FromResult(principal);
+    }
+}
+```
 
 Every `tools/call` passes through `OnToolResult`, counts in the dashboard's top actions and against `RateLimitPerUser` (an allowance separate from chat messages, per `NameIdentifier`, `sub` or `oid`; a caller with none is counted by remote address — which `AddHttpContextAccessor()` above makes available — or else shares one allowance with every such caller), and writes one Information line with a fingerprint of the caller (BUG-107). Before the tool runs, the policies are asked with its arguments — `IsAllowedAsync`, then `BeforeActionAsync`, with the request's scope in `MentorActionRequest.Services`: a no answers "Unknown tool", as a missing role does (`denied-policy` in the log); a `Stop` returns an error with the policy's reason (`blocked`); a `Confirm` is refused, since nobody can confirm a call here (`nobody-to-confirm`); a policy that throws or runs out of `ActionPolicyTimeout` stops the call (`policy-failed`).
 
@@ -3222,7 +3265,7 @@ first connection.
 ## Requirements
 
 - .NET 10.0+
-- ASP.NET Core runtime 10.0.13 or later: the hub runs on the runtime's SignalR, and earlier 10.0 runtimes carry CVE-2026-70159
+- ASP.NET Core runtime 10.0.16 or later: the hub runs on the runtime's SignalR, and earlier 10.0 runtimes carry CVE-2026-70159 (up to 10.0.12) and CVE-2026-136568 (up to 10.0.15)
 - `Novior.MentorAgent` package (required dependency — installed automatically)
 - An AI provider (Azure OpenAI, OpenAI, Ollama, etc.)
 

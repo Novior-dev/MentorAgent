@@ -76,6 +76,7 @@ internal sealed class RecordingStateService : IMentorStateService
     public event Action<string, bool>? OnMcpServerStatusChanged;
     public event Action<MentorHostedTools>? OnHostedToolsDeclared;
     public event Action<string, string>? OnTeamMemberSpeaking;
+    public event Action<MentorAnswerer>? OnAgentAnswering;
 
     // ── Notify ───────────────────────────────────────────────────────────────────
 
@@ -180,6 +181,12 @@ internal sealed class RecordingStateService : IMentorStateService
     {
         Record(nameof(NotifyTeamMemberSpeaking), teamName, memberName);
         OnTeamMemberSpeaking?.Invoke(teamName, memberName);
+    }
+
+    public void NotifyAgentAnswering(MentorAnswerer answerer)
+    {
+        Record(nameof(NotifyAgentAnswering), answerer);
+        OnAgentAnswering?.Invoke(answerer);
     }
 
     // ── Approval ─────────────────────────────────────────────────────────────────

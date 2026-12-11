@@ -161,9 +161,15 @@ internal sealed class FakeChatClient : IChatClient
             };
     }
 
+    /// <summary>
+    /// The provider this client names in its <see cref="ChatClientMetadata"/>; none by default. BUG-271: <c>"anthropic"</c>,
+    /// as the Anthropic package's client says, makes MentorAgent stop requiring a tool call.
+    /// </summary>
+    internal string? ProviderName { get; set; }
+
     public object? GetService(Type serviceType, object? serviceKey = null)
         => serviceType == typeof(ChatClientMetadata)
-            ? new ChatClientMetadata(defaultModelId: DeploymentId ?? ModelId)
+            ? new ChatClientMetadata(ProviderName, defaultModelId: DeploymentId ?? ModelId)
             : null;
 
     public void Dispose() { }

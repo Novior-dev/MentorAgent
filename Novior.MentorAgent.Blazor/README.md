@@ -369,11 +369,11 @@ Unlike Blazor Server (where the widget injects CSS automatically via `<HeadConte
 ```html
 <head>
     ...
-    <link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.5.0" rel="stylesheet" />
+    <link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.6.0" rel="stylesheet" />
 </head>
 <body>
     ...
-    <script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.5.0"></script>
+    <script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.6.0"></script>
 </body>
 ```
 
@@ -897,6 +897,7 @@ protected override void OnInitialized()
     State.OnNavigationRequested   += OnNavigation;
     State.OnRagSourcesReady       += OnRagSources;
     State.OnTeamMemberSpeaking    += OnTeamSpeaking;
+    State.OnAgentAnswering        += OnAnswering;
     State.OnUIActionExecuting     += OnUIActionStart;
     State.OnUIActionCompleted     += OnUIActionEnd;
 }
@@ -925,6 +926,7 @@ public void Dispose()
 | `OnNavigationRequested` | `Action<string>` | AI triggered navigation | Custom routing logic |
 | `OnRagSourcesReady` | `Action<IReadOnlyList<MentorRagResult>>` | RAG documents the finished answer cited (plus hosted web/file-search citations); not raised when nothing was cited | Show custom citation UI |
 | `OnTeamMemberSpeaking` | `Action<string, string>` | GroupChat member speaking | Show "Team · Role" feedback |
+| `OnAgentAnswering` | `Action<MentorAnswerer>` | Who answers in this turn, from the hub's `AgentAnswering` (from 1.6.0) | Show "OrderAgent is answering" |
 | `OnUIActionExecuting` | `Action<string>` | UI action started | Custom feedback |
 | `OnUIActionCompleted` | `Action<string>` | UI action completed | Custom feedback |
 | `OnMcpServerStatusChanged` | `Action<string, bool>` | MCP server connects (`true`) or disconnects (`false`) | Update the MCP status badge — forwarded over the hub as `McpServerStatusChanged` |

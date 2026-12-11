@@ -199,6 +199,28 @@ internal sealed class MentorPageContext(MentorPageActionTrace? trace = null) : I
         lock (_lock) _actions.Clear();
     }
 
+    private bool _fromClient;
+    private string? _clientPath;
+
+    /// <summary>
+    /// BUG-276 — this context is the snapshot of a client's page, applied by the hub before the turn: the page runs on
+    /// the other end of the connection, and <paramref name="path"/> is the one the client says it shows, when it says
+    /// one. <c>navigate_to</c> takes the actions back on the hub too; the next turn brings the client's next snapshot.
+    /// </summary>
+    internal void ShownByClient(string? path)
+    {
+        lock (_lock) { _fromClient = true; _clientPath = path; }
+    }
+
+    /// <summary>
+    /// BUG-276 — whether the hub applied a client's snapshot here, and the path that client shows: null when it does
+    /// not say, as a client that runs no recipe.
+    /// </summary>
+    internal (bool FromClient, string? Path) ClientPage
+    {
+        get { lock (_lock) return (_fromClient, _clientPath); }
+    }
+
     public IMentorPageContext SignalReady()
     {
         // Capture reference inside the lock so we signal the right TCS even

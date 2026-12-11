@@ -125,6 +125,21 @@ public interface IMentorStateService
     /// </summary>
     event Action<string, string>? OnTeamMemberSpeaking;
 
+    // -- Who answers -------------------------------------------------------------
+
+    /// <summary>
+    /// Event: who is answering in this turn — the assistant itself, a specialist, an agent of another system or a
+    /// team member — once for each agent, before the text that comes from it. A turn the assistant answers alone has
+    /// one, for the assistant; a delegated turn has one for each agent that answered, and none for the assistant. When
+    /// the assistant delegates, the reply is still written by the assistant, with what the other agent gave it. Raised
+    /// where the turn runs, and on the WebAssembly client from the hub's <c>AgentAnswering</c> message.
+    /// <para>
+    /// The interface implements it as an event nobody raises, so an implementation written before it still compiles
+    /// and runs.
+    /// </para>
+    /// </summary>
+    event Action<MentorAnswerer>? OnAgentAnswering { add { } remove { } }
+
     // -- Notify (called by middleware / hub) -----------------------------------
 
     void NotifyStreamingChunk(string chunk);
@@ -144,6 +159,9 @@ public interface IMentorStateService
     void NotifyMcpServerStatusChanged(string serverName, bool connected);
     void NotifyHostedToolsDeclared(MentorHostedTools tools);
     void NotifyTeamMemberSpeaking(string teamName, string memberName);
+
+    /// <summary>Raises <see cref="OnAgentAnswering"/>. The interface's own does nothing, as its event.</summary>
+    void NotifyAgentAnswering(MentorAnswerer answerer) { }
 
     // -- Action confirmation ---------------------------------------------------
 

@@ -749,6 +749,78 @@ public sealed class ScannerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Rule", "page.scan-browser")]
+    public void A_profile_that_is_not_this_users_is_never_read_nor_cleaned()
+    {
+        // BUG-289: on Linux and macOS the temporary folder is shared. Another user's folder, with a note whose application
+        // is gone and whose "browser" is a process of this user's, had that process closed by the next scan. Which folder is
+        // this user's is told by its permissions there (IsOurs); here the test says it.
+        Directory.CreateDirectory(_folder);
+        using var self = Process.GetCurrentProcess();
+        var gone = self.StartTime.ToUniversalTime().Ticks - TimeSpan.TicksPerHour;
+        using var victim = Sleeper();
+        try
+        {
+            var planted = Path.Combine(_folder, ScanLeftovers.Prefix + "planted");
+            Directory.CreateDirectory(planted);
+            ScanLeftovers.Note(planted, self.Id, gone, victim.Id, victim.StartTime.ToUniversalTime().Ticks);
+
+            ScanLeftovers.CleanUp(_folder, Process.GetProcessById, ours: p => !p.EndsWith("planted", StringComparison.Ordinal))
+                .Should().Be((0, 0));
+
+            victim.HasExited.Should().BeFalse("a note in another user's folder names nothing this scan may close");
+            Directory.Exists(planted).Should().BeTrue("another user's folder is left alone");
+        }
+        finally
+        {
+            if (!victim.HasExited) victim.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Rule", "page.scan-browser")]
+    public void The_next_scan_deletes_the_profile_an_application_still_running_left_and_keeps_the_one_of_its_scan_in_progress()
+    {
+        // BUG-284: a profile whose files were still held when its scan ended stayed on the disk as long as its application
+        // ran, with the cookies of the scanned page: the next scan skipped every profile of an application still running.
+        // Now it deletes the one whose browser is gone, and keeps the one whose browser runs: a scan of that application
+        // still in progress.
+        Directory.CreateDirectory(_folder);
+        using var self = Process.GetCurrentProcess();
+        var selfStart = self.StartTime.ToUniversalTime().Ticks;
+        using var running = Sleeper();
+        var ended = Sleeper();
+        var endedId = ended.Id;
+        var endedStart = ended.StartTime.ToUniversalTime().Ticks;
+        ended.Kill(entireProcessTree: true);
+        ended.WaitForExit(10_000);
+        ended.Dispose();
+        try
+        {
+            string Profile(string name, int browser, long browserStart)
+            {
+                var path = Path.Combine(_folder, ScanLeftovers.Prefix + name);
+                Directory.CreateDirectory(path);
+                ScanLeftovers.Note(path, self.Id, selfStart, browser, browserStart);
+                return path;
+            }
+
+            var left = Profile("left-by-a-running-app", endedId, endedStart);
+            var inProgress = Profile("scan-in-progress", running.Id, running.StartTime.ToUniversalTime().Ticks);
+
+            ScanLeftovers.CleanUp(_folder).Should().Be((0, 1), "nothing is closed: the application runs, and so does its scan");
+
+            Directory.Exists(left).Should().BeFalse("its browser is gone: nothing will delete it but the next scan");
+            Directory.Exists(inProgress).Should().BeTrue("its browser runs: that scan is not over");
+            running.HasExited.Should().BeFalse("the browser of a scan in progress is not closed");
+        }
+        finally
+        {
+            if (!running.HasExited) running.Kill(entireProcessTree: true);
+        }
+    }
+
+    [Fact]
     [Trait("Rule", "page.scan-parameters")]
     public void A_route_parameter_takes_its_value_escaped_and_never_out_of_the_pages_path()
     {

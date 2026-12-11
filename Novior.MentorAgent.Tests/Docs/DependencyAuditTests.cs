@@ -74,4 +74,21 @@ public sealed class DependencyAuditTests
         references.Should().OnlyContain(r => r.Version >= new Version(10, 0, 13),
             "Microsoft.AspNetCore.SignalR.Common 10.0.0 to 10.0.12 carry GHSA-334f-vvp4-7g6p");
     }
+
+    [Fact]
+    public void The_components_are_the_release_that_fixes_CVE_2026_136568()
+    {
+        // 1.6.0's candidate was built on Microsoft.AspNetCore.Components.Web 10.0.3, whose Microsoft.Extensions.Validation
+        // got a high-severity advisory (GHSA-rqwp-67g9-2w53, CVE-2026-136568) the day before its release.
+        var references = ProjectFiles()
+            .SelectMany(p => XDocument.Load(p).Descendants("PackageReference")
+                .Where(r => ((string?)r.Attribute("Include"))?.StartsWith("Microsoft.AspNetCore.Components.", StringComparison.Ordinal) == true
+                            || (string?)r.Attribute("Include") is "Microsoft.AspNetCore.Mvc.Testing" or "Microsoft.Extensions.Validation")
+                .Select(r => (Project: Path.GetFileNameWithoutExtension(p), Version: Version.Parse((string)r.Attribute("Version")!))))
+            .ToList();
+
+        references.Select(r => r.Project).Should().Contain([RepoFiles.Core, RepoFiles.Abstractions]);
+        references.Should().OnlyContain(r => r.Version >= new Version(10, 0, 16),
+            "Microsoft.Extensions.Validation up to 10.0.15 carries GHSA-rqwp-67g9-2w53");
+    }
 }

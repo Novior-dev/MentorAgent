@@ -151,7 +151,7 @@ public sealed class ObservationBrowserTests
         directory.Observe("/l1/home", Sent(all), 1, 1);
         directory.Observe("/l1/home", Sent(all), 2, 1);
         directory.Pages().Single(p => p.Route == "/l1/home").Observed.Select(e => (e.Selector, e.Label))
-            .Should().Contain([(amount, "Amount"), (confirm, "Confirm")]);
+            .Should().Contain([(amount, MentorPageDirectory.Fingerprint("Amount")), (confirm, MentorPageDirectory.Fingerprint("Confirm"))]);
         var catalog = new MentorActionCatalog(null!, Microsoft.Extensions.Options.Options.Create(options), new EmptyServices(), pageDirectory: directory);
         catalog.GetPages().Single(p => p.Route == "/l1/home").Elements.Where(e => e.Selector == amount || e.Selector == confirm)
             .Should().HaveCount(2).And.OnlyContain(e => e.Coverage == MentorPageCoverage.Observed && e.Label == null);
@@ -236,7 +236,7 @@ public sealed class ObservationBrowserTests
         var directory = new MentorPageDirectory(Microsoft.Extensions.Options.Options.Create(options), NullLogger<MentorPageDirectory>.Instance);
         directory.Observe("/l1/home", Sent(reports), 1, 1);
         directory.Observe("/l1/home", Sent(reports).Where(e => !(e.Label ?? "").StartsWith("RECORD")).ToArray(), 2, 1);
-        directory.Pages().Single(p => p.Route == "/l1/home").Observed.Select(e => e.Label).Should().BeEquivalentTo(["Name", "Email", "Help for Anna"],
+        directory.Pages().Single(p => p.Route == "/l1/home").Observed.Select(e => e.Label).Should().BeEquivalentTo(new[] { "Name", "Email", "Help for Anna" }.Select(MentorPageDirectory.Fingerprint),
             "the other user saw the form and the button, not the same record");
     }
 

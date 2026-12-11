@@ -59,10 +59,25 @@ public sealed class MentorMcpServer
 
     /// <summary>
     /// When true, the coordinator will ask the user to confirm before calling
-    /// any tool from this MCP server (same as <c>[MentorAction(RequiresConfirmation=true)]</c>).
+    /// any tool from this MCP server (same as <c>[MentorAction(RequiresConfirmation=true)]</c>),
+    /// unless the tool's own entry in <see cref="Tools"/> says otherwise.
     /// Default: false
     /// </summary>
     public bool RequiresConfirmation { get; set; }
+
+    /// <summary>
+    /// Rules for single tools of this server, by tool name: the roles a tool requires, whether it asks for confirmation
+    /// and whether it only reads (<see cref="MentorMcpToolRules"/>). Names are matched without regard to case, as
+    /// <see cref="AllowedTools"/> is. A tool with no entry, and every rule an entry leaves <see langword="null"/>, follows
+    /// the server. <see langword="null"/> (default) sets no rule.
+    ///
+    /// <para>
+    /// An entry names a tool the server offers: a name the server does not offer, or one <see cref="AllowedTools"/>
+    /// leaves out, is logged as a warning when the server connects, and has no effect. Two entries whose names differ
+    /// only in case, an empty name or an empty role stop the application at startup.
+    /// </para>
+    /// </summary>
+    public IDictionary<string, MentorMcpToolRules>? Tools { get; set; }
 
     /// <summary>
     /// Whether one connection to this server is shared by every session in the process.

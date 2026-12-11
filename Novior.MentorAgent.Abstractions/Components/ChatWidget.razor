@@ -97,7 +97,7 @@
     @* Chat Panel *@
     @* Story 750: closed, the panel is inert, out of the tab order and of what a screen reader reads (WCAG 2.4.3); it
        still fades out. Esc closes its innermost layer first (OnPanelKeyDown). *@
-    <div class="bm-panel" id="@PanelId" role="dialog" aria-label="@opt.BotName Chat" inert="@(!_open)" @onkeydown="OnPanelKeyDown">
+    <div class="bm-panel" id="@PanelId" role="dialog" aria-label="@string.Format(L.Get("panel.label"), opt.BotName)" inert="@(!_open)" @onkeydown="OnPanelKeyDown">
 
         @* BUG-262: while the tour is open, the rest of the panel is inert: the tour is a modal dialog, and Tab went
            out of it to controls a screen reader no longer saw. *@
@@ -388,7 +388,7 @@
             @if (_messages.Count == 0)
             {
                 <WelcomePanel BotName="@opt.BotName"
-                              WelcomeMessage="@opt.WelcomeMessage"
+                              WelcomeMessage="@(string.IsNullOrWhiteSpace(WelcomeMessage) ? opt.WelcomeMessage : WelcomeMessage)"
                               EnableSuggestions="@(opt.EnableSuggestions && !AssistantOff)"
                               OnChipClick="SendMessage" />
             }
@@ -398,7 +398,7 @@
                 {
                     var idx = i;
                     <MessageBubble Message="_messages[idx]"
-                                   SentAt="@(_messageTimestamps.Count > idx ? _messageTimestamps[idx] : (DateTime?)null)"
+                                   SentAt="@(_messageTimestamps.Count > idx ? ShownTime(_messageTimestamps[idx]) : (DateTime?)null)"
                                    Sources="@(_messageSources.TryGetValue(idx, out var s) ? s : null)" />
 
                     @* #14 L2 — cards belonging to this message, under its bubble *@

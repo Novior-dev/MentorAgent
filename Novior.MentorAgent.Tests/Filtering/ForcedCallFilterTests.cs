@@ -35,7 +35,11 @@ public sealed class ForcedCallFilterTests
     }
 
     private static (ToolFilterChatClient Client, FakeChatClient Inner, List<RequestShape> Asked) Build(
-        RequestKind? answer, params AIFunction[] actions)
+        RequestKind? answer, params AIFunction[] actions) => Build(answer, refused: false, actions);
+
+    /// <param name="refused">749 — whether the provider refuses a required tool choice (Anthropic).</param>
+    private static (ToolFilterChatClient Client, FakeChatClient Inner, List<RequestShape> Asked) Build(
+        RequestKind? answer, bool refused, params AIFunction[] actions)
     {
         var inner = new FakeChatClient();
         inner.Say("ok");
@@ -58,7 +62,8 @@ public sealed class ForcedCallFilterTests
             {
                 asked.Add(shape);
                 return Task.FromResult(answer);
-            });
+            },
+            requiredChoiceRefused: () => refused);
         return (client, inner, asked);
     }
 
@@ -80,6 +85,21 @@ public sealed class ForcedCallFilterTests
         inner.LastCall.ToolNames.Should().Equal("navigate_to");
         inner.LastCall.AdditionalPropertyKeys.Should().Contain(ToolFilterChatClient.ForcedCallKey,
             "the marker UIActionsMiddleware takes off — it sits below this client");
+    }
+
+    [Fact]
+    public async Task On_Anthropic_an_application_with_no_action_of_its_own_asks_for_the_navigation()
+    {
+        // 749 — nothing to trim, a page request: with a provider that refuses a required tool choice the navigation
+        // is the only tool declared and is asked for, not required, and nothing marks the request as forced.
+        var (client, inner, _) = Build(RequestKind.Navigate, refused: true);
+
+        await Send(client, Page, Navigate);
+
+        inner.LastCall!.ToolMode.Should().Be(ChatToolMode.Auto);
+        inner.LastCall.ToolNames.Should().Equal("navigate_to");
+        (inner.LastCall.Instructions ?? "").Should().Contain("Your first step now is a call to one of these tools, before any text: navigate_to.");
+        inner.LastCall.AdditionalPropertyKeys.Should().BeEmpty();
     }
 
     [Fact]

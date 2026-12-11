@@ -322,6 +322,35 @@ public sealed class TeamSourceTests
         observer.Steps("count_open_orders").Should().Equal("Denied/not-offered");
     }
 
+    [Fact]
+    [Trait("Rule", "team.from-source")]
+    public async Task A_sources_team_is_no_action_of_the_policies_and_its_members_tools_still_are()
+    {
+        // BUG-272 — the gate looked the team up in the discovery, which has the code's teams only: the tool of a source's
+        // team went to the policies as an application's action, with an Unknown provenance. A policy that governs by name
+        // and refuses what it does not know refused the whole team. A team's tool is MentorAgent's (README: "Never about
+        // MentorAgent's own tools: … a team's tool"); its members' tools are the policies' to decide.
+        var observer = new RecordingActionObserver();
+        var policy = new TestActionPolicy { Allowed = r => r.ToolName != Review };   // a name it does not know: refused
+        await using var host = Host(new Source(OrderReview(["count_open_orders"])), s =>
+        {
+            s.AddMentorActionPolicy(policy);
+            s.AddMentorActionObserver(observer);
+        });
+        host.Chat!.Respond(AskTheTeam(host, "count_open_orders"));
+
+        await TurnAsync(host);
+        await host.Get<MentorActionDecisions>().FlushAsync();
+
+        policy.Seen.Should().NotContain(s => s.Request.ToolName == Review, "a team's tool is not an action of the policies");
+        host.Chat.Calls.Should().Contain(c => Is(c.Instructions, "Clerk"), "the team ran");
+        host.Get<TestOrderService>().Invoked.Should().Contain("CountOpenOrders");
+        policy.Seen.Should().Contain(s => s.Request.ToolName == "count_open_orders" && s.Request.AgentKind == MentorAgentKind.TeamMember,
+            "the member's tool is still the policies'");
+        observer.Seen.Where(d => d.ToolName == Review)
+            .Should().OnlyContain(d => d.Provenance == MentorActionProvenance.Application, "a team is the application's");
+    }
+
     // ── team.rejected-with-reason ─────────────────────────────────────────────────
 
     [Fact]

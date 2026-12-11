@@ -1,5 +1,6 @@
 using System.Net;
 using FluentAssertions;
+using Novior.MentorAgent.Abstractions.Models;
 using Novior.MentorAgent.Core;
 using Novior.MentorAgent.Options;
 using Novior.MentorAgent.Server.Hubs;
@@ -119,5 +120,42 @@ public sealed class ApprovalLifetimeTests
         app.Services.GetRequiredService<MentorApprovalStore>().IsPending(actionId).Should().BeFalse();
         orders.Invoked.Should().NotContain(nameof(TestOrderService.IssueRefundAsync));
         hub.State.Should().Be(HubConnectionState.Connected);
+    }
+
+    /// <summary>
+    /// BUG-304: a closing connection leaves the map of scopes at once, but its turn is cancelled only when the
+    /// scope is disposed, after the requests still inside it have finished (up to <c>CloseWait</c>). In between,
+    /// the endpoint found no scope, answered 404 and forgot the owner; the next answer found no owner, skipped the
+    /// check and reached a wait still alive: a 200 for anybody who had the action id. Built here without a hub,
+    /// so the gap is held open as long as the test needs it, with no timing luck.
+    /// </summary>
+    [Fact]
+    public async Task While_a_closed_connections_turn_is_not_cancelled_yet_every_answer_is_a_404()
+    {
+        await using var app = await ServerAppFactory.CreateAsync(userId: "ada");
+        var store = app.Services.GetRequiredService<MentorApprovalStore>();
+        var owners = app.Services.GetRequiredService<MentorApprovalOwners>();
+        var actionId = Guid.NewGuid();
+
+        // The turn waits for the answer; its connection has left the map of scopes and is not disposed yet.
+        store.RegisterPending(new ConfirmationRequest { ActionId = actionId, ToolName = "issue_refund", Message = "Refund?" });
+        owners.Record(actionId, "a-closed-connection");
+        using var scope = new CancellationTokenSource();
+        var wait = store.RegisterAndWaitForAnswerAsync(actionId, TimeSpan.Zero, scope.Token);
+
+        foreach (var user in new[] { "bob", "bob", "ada" })
+            (await app.Client.SendAsync(Approve(actionId, user))).StatusCode.Should().Be(HttpStatusCode.NotFound,
+                $"{user}: the connection that raised it is closing, so nobody may answer it any more");
+        wait.IsCompleted.Should().BeFalse("no answer reached the turn");
+        store.IsPending(actionId).Should().BeTrue();
+
+        // The scope's disposal cancels the turn; then the hub forgets the connection's owners.
+        await scope.CancelAsync();
+        await FluentActions.Awaiting(() => wait).Should().ThrowAsync<OperationCanceledException>();
+        owners.ForgetConnection("a-closed-connection");
+
+        (await app.Client.SendAsync(Approve(actionId, "bob"))).StatusCode.Should().Be(HttpStatusCode.NotFound,
+            "the turn has ended: nothing is left to answer");
+        store.IsPending(actionId).Should().BeFalse();
     }
 }

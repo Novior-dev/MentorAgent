@@ -74,6 +74,7 @@ internal sealed class GroupChatBuilder
 
         // Capture for use inside the lambda
         var stateService = _stateService;
+        var turn = _sp.GetService<MentorTurnContext>();   // story 1942
         var logger = _logger;
 
         var teamTool = AIFunctionFactory.Create(
@@ -98,6 +99,9 @@ internal sealed class GroupChatBuilder
                     {
                         lastSpeaker = speaker;
                         stateService.NotifyTeamMemberSpeaking(team.Attribute.Name, speaker);
+                        // Story 1942 — the same, as who answers; once per member in the turn.
+                        turn?.AnnounceAnswerer(stateService,
+                            new MentorAnswerer(MentorAnswererKind.TeamMember, speaker) { Team = team.Attribute.Name });
                         logger.LogDebug("[MentorAgent] Team '{Team}': member '{Member}' speaking.",
                             team.Attribute.Name, speaker);
                     }

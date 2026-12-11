@@ -229,7 +229,7 @@ public sealed class UIActionGateTests
     }
 
     [Fact]
-    public async Task Under_a_pre_built_agent_invoke_ui_action_failed_when_the_handler_threw()
+    public async Task Under_a_pre_built_agent_the_UI_action_invoke_ui_action_ran_failed_when_the_handler_threw()
     {
         // Path B: the page's actions are reached through the invoke_ui_action dispatcher, which answered the error too.
         var observer = new RecordingActionObserver();
@@ -247,9 +247,139 @@ public sealed class UIActionGateTests
         await host.RunTurnAsync("highlight row 5");
         await FlushAsync(host);
 
-        observer.Steps("invoke_ui_action").Should().Equal(["Allowed/allowed", "Failed/exception"]);
+        // BUG-275: the gate decides the action the dispatcher ran, as on Path A; up to 1.5.0 it decided invoke_ui_action.
+        observer.Steps("highlight_row").Should().Equal(["Allowed/allowed", "Failed/exception"]);
+        observer.Steps("invoke_ui_action").Should().BeEmpty();
         observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).ExceptionType
             .Should().Be("System.InvalidOperationException");
         ToolResults(inner).Should().Contain(Secret);
+    }
+
+    // -- BUG-275: on Path B the policies decide the UI action invoke_ui_action names ------------------------------
+
+    private static MentorHostFixture PathB(FakeChatClient inner, RecordingActionObserver observer, TestActionPolicy policy)
+        => MentorHostFixture.Create(o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.ChatClient = null;
+            o.Agent = inner.AsAIAgent(instructions: "You are a test agent.");
+        }, s =>
+        {
+            s.AddMentorActionObserver(observer);
+            s.AddMentorActionPolicy(policy);
+        }, withChatClient: false);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Under_a_pre_built_agent_the_policies_decide_the_UI_action_invoke_ui_action_names(bool allowed)
+    {
+        // Up to 1.5.0 the gate saw only invoke_ui_action, a tool of the library: the policies were never asked, and an
+        // action a policy refused on Path A ran on Path B.
+        var observer = new RecordingActionObserver();
+        var policy = new TestActionPolicy { Allowed = r => allowed || r.ToolName != "highlight_row" };
+        var inner = new FakeChatClient();
+        await using var host = PathB(inner, observer, policy);
+        var invoked = 0;
+        host.Get<IMentorPageContext>().RegisterUIAction("highlight_row", "Highlights a row", _ => invoked++);
+        inner.CallTool("invoke_ui_action", new { actionName = "highlight_row", parameter = 5 }).Say("Done.");
+
+        await host.RunTurnAsync("highlight row 5");
+        await FlushAsync(host);
+
+        invoked.Should().Be(allowed ? 1 : 0);
+        var asked = policy.Seen.Where(s => s.Request.Stage == MentorActionStage.Call).Select(s => s.Request).ToList();
+        asked.Should().NotBeEmpty().And.OnlyContain(r => r.ToolName == "highlight_row",
+            "the policies are asked about the action, not about the dispatcher");
+        var request = asked[0];
+        request.Kind.Should().Be(MentorActionKind.UI);
+        request.Provenance.Should().Be(MentorActionProvenance.Application);
+        request.Description.Should().Be("Highlights a row");
+        request.Arguments!.Keys.Should().Equal(["parameter"], "the action's argument, without the name the dispatcher reads");
+        if (allowed)
+            observer.Steps("highlight_row").Should().Equal(["Allowed/allowed", "Executed/completed"]);
+        else
+            observer.Steps("highlight_row").Should().Equal(["Denied/not-authorized"], "the policy does not allow it");
+        observer.Steps("invoke_ui_action").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Under_a_pre_built_agent_a_policy_can_ask_the_user_to_confirm_the_UI_action_invoke_ui_action_names()
+    {
+        var observer = new RecordingActionObserver();
+        var policy = new TestActionPolicy
+        {
+            Verdict = r => r.ToolName == "highlight_row" ? MentorActionVerdict.Confirm("ask first") : MentorActionVerdict.Proceed,
+        };
+        var inner = new FakeChatClient();
+        await using var host = PathB(inner, observer, policy);
+        var state = host.Get<IMentorStateService>();
+        var banners = new List<string>();
+        state.OnConfirmationRequired += req => { banners.Add(req.Message); _ = state.ConfirmAsync(req.ActionId); };
+        var invoked = 0;
+        host.Get<IMentorPageContext>().RegisterUIAction("highlight_row", "Highlights a row", _ => invoked++);
+        inner.CallTool("invoke_ui_action", new { actionName = "highlight_row", parameter = 5 }).Say("Done.");
+
+        await host.RunTurnAsync("highlight row 5");
+        await FlushAsync(host);
+
+        invoked.Should().Be(1);
+        banners.Should().ContainSingle();
+        observer.Steps("highlight_row").Should().Equal(
+            ["Allowed/allowed", "ConfirmationRequested/policy", "Confirmed/operator", "Executed/completed"]);
+    }
+
+    [Fact]
+    public async Task Under_a_pre_built_agent_an_action_the_page_does_not_have_is_still_invoke_ui_actions_to_decide()
+    {
+        // Nothing of the page to decide: the dispatcher is a tool of the library, as before, and answers that the action
+        // is not there.
+        var observer = new RecordingActionObserver();
+        var policy = new TestActionPolicy();
+        var inner = new FakeChatClient();
+        await using var host = PathB(inner, observer, policy);
+        host.Get<IMentorPageContext>().RegisterUIAction("highlight_row", "Highlights a row", _ => { });
+        inner.CallTool("invoke_ui_action", new { actionName = "open_modal" }).Say("There is no such action.");
+
+        await host.RunTurnAsync("open the modal");
+        await FlushAsync(host);
+
+        policy.Seen.Where(s => s.Request.Stage == MentorActionStage.Call).Should().BeEmpty(
+            "the policies decide the application's actions, and invoke_ui_action is the library's");
+        observer.Steps("invoke_ui_action").Should().Equal(["Allowed/allowed", "Executed/completed"]);
+        observer.Steps("open_modal").Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Under_a_pre_built_agent_a_tool_of_its_own_with_an_actionName_is_not_a_UI_action()
+    {
+        // Only the library's dispatcher is read so (BUG-246: who has the name, not the name alone).
+        var observer = new RecordingActionObserver();
+        var policy = new TestActionPolicy { Allowed = r => r.ToolName != "highlight_row" };
+        var inner = new FakeChatClient();
+        var chosen = 0;
+        var own = AIFunctionFactory.Create((string actionName) => { chosen++; return "noted"; }, "note_choice",
+            "Notes the action the user chose.");
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.ChatClient = null;
+            o.Agent = inner.AsAIAgent(instructions: "You are a test agent.", tools: [own]);
+        }, s =>
+        {
+            s.AddMentorActionObserver(observer);
+            s.AddMentorActionPolicy(policy);
+        }, withChatClient: false);
+        var invoked = 0;
+        host.Get<IMentorPageContext>().RegisterUIAction("highlight_row", "Highlights a row", _ => invoked++);
+        inner.CallTool("note_choice", new { actionName = "highlight_row" }).Say("Noted.");
+
+        await host.RunTurnAsync("note that I chose highlight_row");
+        await FlushAsync(host);
+
+        chosen.Should().Be(1, "the agent's own tool is decided as itself, and the policy allows it");
+        invoked.Should().Be(0);
+        observer.Steps("note_choice").Should().Equal(["Allowed/allowed", "Executed/completed"]);
+        observer.Steps("highlight_row").Should().BeEmpty();
     }
 }

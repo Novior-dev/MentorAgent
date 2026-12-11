@@ -319,10 +319,12 @@ namespace Novior.MentorAgent.Tests.Discovery
         [Trait("Rule", "candidate.roles-from-authorize")]
         public async Task A_candidate_takes_the_roles_of_its_Authorize_any_one_of_them()
         {
-            // The attributes are ASP.NET Core's, from the shared framework as in a web app; the core, which references no
-            // ASP.NET Core assembly but the components', reads them by the name of their interfaces.
-            typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute).Assembly.Location
-                .Should().Contain(Path.Combine("shared", "Microsoft.AspNetCore.App"));
+            // The attributes are ASP.NET Core's, as in a web app: the shared framework's copy, or the package's when the
+            // package is newer than the runtime (Components.Authorization 10.0.16 on the 10.0.14 runtime of the SDK the
+            // build pins, CVE-2026-136568). The core, which references no ASP.NET Core assembly but the components', reads
+            // them by the name of their interfaces.
+            typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute).Assembly.GetName().Name
+                .Should().Be("Microsoft.AspNetCore.Authorization");
             await using var host = GuardedHost();
 
             Candidate(host, "approve").RequiredRoles.Should().BeEquivalentTo(["Manager", "Admin"], "the class's [Authorize(Roles)]");

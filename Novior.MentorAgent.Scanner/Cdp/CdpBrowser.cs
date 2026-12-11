@@ -147,8 +147,7 @@ internal sealed class CdpBrowser : IAsyncDisposable
             }
             finally
             {
-                job?.Dispose();
-                DeleteProfile(profile);
+                EndAndDelete(job, profile);   // BUG-284
             }
             throw;
         }
@@ -392,9 +391,9 @@ internal sealed class CdpBrowser : IAsyncDisposable
         }
         finally
         {
-            // BUG-255: also when the stop fails, the job and the profile do not stay behind.
-            Job?.Dispose();   // whatever of the browser still runs closes with the job
-            DeleteProfile(_profile!);
+            // BUG-255: also when the stop fails, the job and the profile do not stay behind; BUG-284: the profile once the
+            // job's processes are gone.
+            EndAndDelete(Job, _profile!);
         }
     }
 
@@ -437,10 +436,42 @@ internal sealed class CdpBrowser : IAsyncDisposable
     /// <summary>How many times the profile is deleted, 200 ms apart, before it is left to the next scan.</summary>
     internal const int ProfileAttempts = 25;
 
+    /// <summary>BUG-284: how long the profile waits for the processes of the browser's job to be gone.</summary>
+    internal static readonly TimeSpan JobWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// BUG-284: ends what of the browser is left in <paramref name="job"/>, deletes <paramref name="profile"/> once the job's
+    /// processes are gone, and closes the job. Without a job (not Windows, or Windows refused it) nothing is waited for.
+    /// </summary>
+    internal static void EndAndDelete(BrowserJob? job, string profile)
+    {
+        try
+        {
+            job?.Terminate();
+            DeleteProfile(profile, () => job is null || job.IsEmpty, JobWait);
+        }
+        finally
+        {
+            job?.Dispose();   // whatever of the browser still runs closes with the job
+        }
+    }
+
+    /// <summary>
+    /// BUG-284: <paramref name="profile"/> deleted once <paramref name="processesGone"/> says the browser's processes are
+    /// gone, waited for at most <paramref name="wait"/>. A process killed on a busy machine keeps its files open until it
+    /// is gone, which took longer than the 5 seconds the profile was tried for, and the profile stayed on the disk.
+    /// </summary>
+    internal static void DeleteProfile(string profile, Func<bool> processesGone, TimeSpan wait)
+    {
+        var waited = Stopwatch.StartNew();
+        while (!processesGone() && waited.Elapsed < wait) Thread.Sleep(50);
+        DeleteProfile(profile);
+    }
+
     internal static void DeleteProfile(string profile)
     {
-        // The browser's helpers may hold a file for a moment after it exits, longer on a busy machine: up to 5 seconds
-        // (BUG-255). What is left the next scan cleans up (ScanLeftovers).
+        // The browser's helpers may hold a file for a moment after it exits, longer on a busy machine, and an antivirus may
+        // read a file just written: up to 5 seconds (BUG-255). What is left the next scan cleans up (ScanLeftovers).
         for (var attempt = 0; attempt < ProfileAttempts && Directory.Exists(profile); attempt++)
         {
             try

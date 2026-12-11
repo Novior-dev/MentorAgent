@@ -303,8 +303,8 @@ public sealed class MentorMemoryService : IDisposable
     {
         var userId = await GetUserIdAsync(ct);
         await _store.SaveAsync(userId, key, value, ct);
-        _logger.LogDebug("[MentorAgent] Memory saved for '{User}': {Key} = {Value}",
-            userId, key, value);
+        // BUG-293: the user as a fingerprint and the fact by its name; never the id (often an e-mail) nor what it says.
+        _logger.LogDebug("[MentorAgent] Memory saved for {Caller}: '{Key}'.", Core.MentorUserKey.LogTagOf(userId), key);
     }
 
     public async Task RememberObjectAsync(string key, object value, CancellationToken ct = default)
@@ -317,7 +317,7 @@ public sealed class MentorMemoryService : IDisposable
     {
         var userId = await GetUserIdAsync(ct);
         await _store.ClearAsync(userId, ct);
-        _logger.LogDebug("[MentorAgent] Memory cleared for '{User}'.", userId);
+        _logger.LogDebug("[MentorAgent] Memory cleared for {Caller}.", Core.MentorUserKey.LogTagOf(userId));
     }
 
     public async Task<string?> RecallAsync(string key, CancellationToken ct = default)

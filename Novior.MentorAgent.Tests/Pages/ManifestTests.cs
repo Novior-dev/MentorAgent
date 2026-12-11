@@ -6,6 +6,8 @@ using System.Xml.Linq;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Novior.MentorAgent.Abstractions.Core;
+using Novior.MentorAgent.Abstractions.Models;
 using Novior.MentorAgent.Core;
 using Novior.MentorAgent.Options;
 using Novior.MentorAgent.Tests.Docs;
@@ -199,6 +201,27 @@ public sealed class ManifestTests
         directory.Pages();
 
         opened.Should().Be(1);
+    }
+
+    [Fact]
+    [Trait("Rule", "page.manifest")]
+    [Trait("Rule", "page.route-limit")]
+    public void The_pages_a_client_sends_never_push_out_those_of_the_host_or_of_the_manifest()
+    {
+        // BUG-292: a client's routes filled the list, and the pages only the manifest has were left out.
+        var directory = Directory();
+        var host = directory.Pages().Where(p => p.Origin == MentorPageDirectory.PageOrigin.Host).Select(p => p.Route).ToList();
+        host.Should().NotBeEmpty();
+
+        directory.Report(Enumerable.Range(0, MentorPageRoutes.MaxPages + 5)
+            .Select(i => new PageRouteInfo { Route = $"/junk/{i}", Component = "Shop.Pages.P" }).ToList());
+
+        var pages = directory.Pages();
+        pages.Count.Should().BeLessThanOrEqualTo(MentorPageRoutes.MaxPages);
+        pages.Where(p => p.Origin == MentorPageDirectory.PageOrigin.Host).Select(p => p.Route).Should().Equal(host);
+        pages.Should().ContainSingle(p => p.Route == "/m1/manifest-only")
+            .Which.Origin.Should().Be(MentorPageDirectory.PageOrigin.Manifest, "the application describes it: no client pushes it out");
+        pages.Should().Contain(p => p.Origin == MentorPageDirectory.PageOrigin.Client, "the room left is the clients'");
     }
 
     [Fact]

@@ -62,12 +62,20 @@ internal sealed class WasmRecipeClient : IAsyncDisposable
         string? reason;
         try
         {
-            _module ??= await _js.InvokeAsync<IJSObjectReference>("import", Module);
-            var outcome = await _module.InvokeAsync<JsonElement>("run", steps);
-            done = outcome.TryGetProperty("done", out var d) && d.ValueKind == JsonValueKind.True;
-            step = outcome.TryGetProperty("step", out var s) && s.TryGetInt32(out var n) ? n : 0;
-            reason = outcome.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
-            if (!done && !IsReason(reason)) reason = "error";   // one of the runner's words, never a text of the page
+            if (ExpectedPage(steps) is { } expected && !string.Equals(expected, PagePath(), StringComparison.Ordinal))
+            {
+                // BUG-286 — offered on another page than the one shown now: nothing runs here.
+                (done, step, reason) = (false, 0, "wrong-page");
+            }
+            else
+            {
+                _module ??= await _js.InvokeAsync<IJSObjectReference>("import", Module);
+                var outcome = await _module.InvokeAsync<JsonElement>("run", steps);
+                done = outcome.TryGetProperty("done", out var d) && d.ValueKind == JsonValueKind.True;
+                step = outcome.TryGetProperty("step", out var s) && s.TryGetInt32(out var n) ? n : 0;
+                reason = outcome.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+                if (!done && !IsReason(reason)) reason = "error";   // one of the runner's words, never a text of the page
+            }
         }
         catch (Exception ex)
         {
@@ -91,6 +99,17 @@ internal sealed class WasmRecipeClient : IAsyncDisposable
             _logger.LogWarning("[MentorAgent.Blazor] recipe.hub: the recipe's result did not reach the server: {Message}", ex.Message);
         }
     }
+
+    /// <summary>
+    /// BUG-286 — the page the server offered the recipe on, as this client said it (the <c>page</c> of the steps); null from
+    /// a server that does not send it.
+    /// </summary>
+    private static string? ExpectedPage(JsonElement steps)
+        => steps.ValueKind == JsonValueKind.Array && steps.GetArrayLength() > 0
+           && steps[0].ValueKind == JsonValueKind.Object
+           && steps[0].TryGetProperty("page", out var page) && page.ValueKind == JsonValueKind.String
+            ? page.GetString()
+            : null;
 
     /// <summary>A reason of the runner: a short word of lowercase letters and hyphens ("no-row").</summary>
     private static bool IsReason(string? reason)

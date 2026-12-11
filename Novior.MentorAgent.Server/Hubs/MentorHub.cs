@@ -1,6 +1,7 @@
 using Novior.MentorAgent.Abstractions.Models;
 using Novior.MentorAgent.Core;
 using Novior.MentorAgent.Server.Auth;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -21,7 +22,7 @@ namespace Novior.MentorAgent.Server.Hubs;
 ///                    CancelRequest, ResetSession, RespondToApproval
 ///   Server → Client: StreamingChunk, StreamingCompleted, BusyChanged, Error, ActionExecuting,
 ///                    ActionCompleted, ActionFailed, ConfirmationRequired, NavigationRequested,
-///                    RagSourcesReady, TeamMemberSpeaking, UIActionExecuting, UIActionCompleted,
+///                    RagSourcesReady, TeamMemberSpeaking, AgentAnswering, UIActionExecuting, UIActionCompleted,
 ///                    UIActionRequested, McpServerStatusChanged, GeneratedImages, HostedToolsDeclared,
 ///                    Cards, AssistantStatus (to every connection, only when the assistant is turned off or on)
 ///   Over HTTP, beside the hub: POST /mentor/approve, POST /mentor/cancel, GET and POST /mentor/session
@@ -116,11 +117,24 @@ public class MentorHub : Hub
     /// Story 1635 — the pages of a WebAssembly client, as its router knows them, sent once a connection opens: the
     /// server cannot read the client's code. Listed for the AutoMentor when it is on; ignored otherwise. Structure
     /// only, and checked like everything the browser sends (<c>page.route-shape</c>, <c>page.route-limit</c>).
+    /// BUG-292: in an application that signs its users in (an authentication scheme is registered), only a connection
+    /// with a signed-in user adds pages; one with nobody signed in could otherwise fill the list for everyone. Without
+    /// a scheme nothing changes.
     /// </summary>
-    public Task ReportPages(List<PageRouteInfo>? pages)
+    public async Task ReportPages(List<PageRouteInfo>? pages)
     {
-        _scopes.GetOrCreate(Context.ConnectionId).GetService<MentorPageDirectory>()?.Report(pages);
-        return Task.CompletedTask;
+        var scope = _scopes.GetOrCreate(Context.ConnectionId);
+        if (scope.GetService<MentorPageDirectory>() is not { } directory) return;
+
+        if (Context.User?.Identity?.IsAuthenticated != true
+            && scope.GetService<IAuthenticationSchemeProvider>() is { } schemes
+            && (await schemes.GetAllSchemesAsync()).Any())
+        {
+            _logger.LogDebug("[MentorAgent] page.client-routes: the pages of a connection with nobody signed in are not listed; the application signs its users in.");
+            return;
+        }
+
+        directory.Report(pages);
     }
 
     /// <summary>

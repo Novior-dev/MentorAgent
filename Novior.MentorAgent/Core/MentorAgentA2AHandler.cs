@@ -216,6 +216,8 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
                     "returns data — discarded, and the request put once more for a grounded answer.", context.TaskId);
 
                 origin.GroundingRetry = true;
+                // BUG-271 — Anthropic refuses a required tool choice: there the notice asks for the call instead.
+                origin.GroundingRetryUnforced = orchestrator.RequiredToolChoiceRefused;
                 orchestrator.RequireToolOnNextTurn = true;   // the second attempt cannot be tool-less by choice
                 responseBuilder.Clear();
                 await orchestrator.SendMessageAsync(userText, cancellationToken);
@@ -290,11 +292,15 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
                 "[MentorAgent:A2A] Task '{TaskId}' produced no reply — reported to the caller as failed. " +
                 "The cause is in this log, above this line.", context.TaskId);
 
+            // Story 1850 — a turn refused before the model (the assistant turned off) says why, as the widget does.
+            var refusal = sp.GetRequiredService<MentorTurnContext>().RefusalText;
             await updater.FailAsync(
                 new Message
                 {
                     Role  = A2A.Role.Agent,
-                    Parts = [Part.FromText("Error: this agent could not produce a reply to the request.")]
+                    Parts = [Part.FromText(refusal is null
+                        ? "Error: this agent could not produce a reply to the request."
+                        : $"Error: {refusal}.")]
                 },
                 cancellationToken: cancellationToken);
             return;

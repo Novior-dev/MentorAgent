@@ -328,6 +328,64 @@ public sealed class A2AServerSurfaceTests
         app.Logs.Records.Should().ContainSingle(r => r.Message.Contains("written without calling any tool"));
     }
 
+    // ── BUG-271 · a provider that refuses a required tool choice ─────────────────
+
+    [Fact]
+    public async Task On_Anthropic_the_second_attempt_asks_for_the_tool_call_instead_of_requiring_it()
+    {
+        // Anthropic's client for Microsoft.Extensions.AI sends RequireAny as tool_choice "any", and Claude Opus 5.5, Sonnet 5.5,
+        // Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 answer it with 400: the second attempt failed, and so did the task.
+        await using var app = await A2AHostAsync();
+        app.Chat.ProviderName = "anthropic";   // what the Anthropic package's client names in its ChatClientMetadata
+        app.Chat.Say("Ecco il totale: **6**.")
+                .CallTool("count_open_orders").Say("Sono 3.");
+
+        var answer = await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        answer.Should().Be("Sono 3.");
+        var attempts = app.Chat.Calls.Where(c => c.ToolNames.Count > 0).ToList();
+        attempts[1].ToolMode.Should().NotBe(Microsoft.Extensions.AI.ChatToolMode.RequireAny,
+            "a required tool choice is a 400 on Anthropic's latest models");
+        (attempts[1].Instructions ?? "").Should().Contain("WITHOUT calling any tool")
+            .And.Contain(Novior.MentorAgent.Core.MentorTurnOrigin.GroundingRetryUnforcedNotice.Trim(),
+                "nothing forces the call, so the notice asks for it");
+        app.Logs.Records.Should().ContainSingle(r => r.Message.Contains("refuses a required tool choice"));
+    }
+
+    [Theory]
+    [InlineData("openai")]
+    [InlineData(null)]
+    public async Task Another_provider_or_none_keeps_the_required_tool_choice_and_the_notice_as_it_was(string? provider)
+    {
+        await using var app = await A2AHostAsync();
+        app.Chat.ProviderName = provider;
+        app.Chat.Say("Ecco il totale: **6**.")
+                .CallTool("count_open_orders").Say("Sono 3.");
+
+        await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        var attempts = app.Chat.Calls.Where(c => c.ToolNames.Count > 0).ToList();
+        attempts[1].ToolMode.Should().Be(Microsoft.Extensions.AI.ChatToolMode.RequireAny);
+        (attempts[1].Instructions ?? "").Should().NotContain(
+            Novior.MentorAgent.Core.MentorTurnOrigin.GroundingRetryUnforcedNotice.Trim());
+        app.Logs.Records.Should().NotContain(r => r.Message.Contains("refuses a required tool choice"));
+    }
+
+    [Fact]
+    public void Anthropic_is_known_from_a_chat_client_and_from_an_agent_built_on_one()
+    {
+        // Path B: the host's agent. The Anthropic integration builds a ChatClientAgent on the package's IChatClient; the
+        // provider is read through the agent, with the version of the Agent Framework this library is built on.
+        var anthropic = new Novior.MentorAgent.Tests.Fakes.FakeChatClient { ProviderName = "anthropic" };
+        var openai = new Novior.MentorAgent.Tests.Fakes.FakeChatClient { ProviderName = "openai" };
+
+        Novior.MentorAgent.Core.MentorOrchestrator.NamesAnthropic(anthropic).Should().BeTrue();
+        Novior.MentorAgent.Core.MentorOrchestrator.NamesAnthropic(new Microsoft.Agents.AI.ChatClientAgent(anthropic)).Should().BeTrue();
+        Novior.MentorAgent.Core.MentorOrchestrator.NamesAnthropic(new Microsoft.Agents.AI.ChatClientAgent(openai)).Should().BeFalse();
+        Novior.MentorAgent.Core.MentorOrchestrator.NamesAnthropic(openai).Should().BeFalse();
+        Novior.MentorAgent.Core.MentorOrchestrator.NamesAnthropic(null).Should().BeFalse();
+    }
+
     [Fact]
     public async Task A_navigation_alone_is_not_grounding()
     {

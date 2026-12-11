@@ -176,6 +176,7 @@ public sealed class A2ARequestHandlerTests
             await Task.Delay(20);
             taskId = app.Logs.Records.Select(r => Regex.Match(r.Message, @"Task '([0-9a-f]+)' received")).LastOrDefault(m => m.Success)?.Groups[1].Value;
         }
+        await KnownAsync(client, taskId, deadline.Token);
 
         var cancelled = await client.CancelTaskAsync(new CancelTaskRequest { Id = taskId }, deadline.Token);
         var runningAfterTheCancel = handler.RunningTasks;
@@ -192,5 +193,25 @@ public sealed class A2ARequestHandlerTests
         probes.Should().ContainSingle("the turn's policies were asked in its one scope");
         runningAfterTheCancel.Should().Be(1, "the stopped turn is still running when the cancel is answered");
         disposedAfterTheCancel.Should().BeFalse("nothing of the turn is disposed while it runs");
+    }
+
+    /// <summary>
+    /// Bug 2000: taken from the log, the id can come before the SDK knows the task: under load the cancel was answered
+    /// "Task '…' not found". A caller gets the id from the SDK's answer, so the task is known: the test waits for the same.
+    /// </summary>
+    internal static async Task KnownAsync(IA2AClient client, string taskId, CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                await client.GetTaskAsync(new GetTaskRequest { Id = taskId }, ct);
+                return;
+            }
+            catch (A2AException)
+            {
+                await Task.Delay(20, ct);
+            }
+        }
     }
 }

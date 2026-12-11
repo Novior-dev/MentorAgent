@@ -43,6 +43,7 @@ public sealed class WasmMentorStateService : IMentorStateService, IAsyncDisposab
     public event Action<string, bool>?                    OnMcpServerStatusChanged;
     public event Action<MentorHostedTools>?               OnHostedToolsDeclared;
     public event Action<string, string>?                  OnTeamMemberSpeaking;
+    public event Action<MentorAnswerer>?                  OnAgentAnswering;
 
     public WasmMentorStateService(MentorHubClient hub, WasmMentorPageContext pageContext, ILogger<WasmMentorStateService> logger, HttpClient http,
         MentorAgentBlazorOptions? options = null)
@@ -99,6 +100,14 @@ public sealed class WasmMentorStateService : IMentorStateService, IAsyncDisposab
         _subscriptions.Add(_hub.On<string, string>("TeamMemberSpeaking",
             (team, member) => OnTeamMemberSpeaking?.Invoke(team, member)));
 
+        // Story 1942 — who answers. A kind this version does not know (a later server's) is not raised.
+        _subscriptions.Add(_hub.On<string, string, string?>("AgentAnswering",
+            (kind, name, team) =>
+            {
+                if (Enum.TryParse<MentorAnswererKind>(kind, ignoreCase: true, out var known) && Enum.IsDefined(known))
+                    OnAgentAnswering?.Invoke(new MentorAnswerer(known, name) { Team = team });
+            }));
+
         _subscriptions.Add(_hub.On<string, bool>("McpServerStatusChanged",
             (name, connected) => NotifyMcpServerStatusChanged(name, connected)));
 
@@ -144,6 +153,7 @@ public sealed class WasmMentorStateService : IMentorStateService, IAsyncDisposab
     public void NotifyMcpServerStatusChanged(string name, bool connected)         => OnMcpServerStatusChanged?.Invoke(name, connected);
     public void NotifyHostedToolsDeclared(MentorHostedTools tools)                => OnHostedToolsDeclared?.Invoke(tools);
     public void NotifyTeamMemberSpeaking(string team, string member)              => OnTeamMemberSpeaking?.Invoke(team, member);
+    public void NotifyAgentAnswering(MentorAnswerer answerer)                     => OnAgentAnswering?.Invoke(answerer);
 
     // -- Confirm / Cancel -----------------------------------------------------
 

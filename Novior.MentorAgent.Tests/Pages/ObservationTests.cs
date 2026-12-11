@@ -23,7 +23,8 @@ public sealed class ObservationTests
 {
     private static readonly System.Reflection.Assembly Tests = typeof(ObservationTests).Assembly;
 
-    private static MentorPageDirectory Directory(TestLogCollector? logs = null, bool observe = true, bool enabled = true)
+    private static MentorPageDirectory Directory(TestLogCollector? logs = null, bool observe = true, bool enabled = true,
+        TimeProvider? time = null)
     {
         var options = new MentorOptions { AppName = "L6", ScanAssemblies = [] };
         options.AutoMentor.Enabled = enabled;
@@ -32,7 +33,7 @@ public sealed class ObservationTests
         ILogger<MentorPageDirectory> logger = logs is null
             ? NullLogger<MentorPageDirectory>.Instance
             : new TypedLogger<MentorPageDirectory>(new TestLoggerProvider(logs).CreateLogger(nameof(MentorPageDirectory)));
-        return new MentorPageDirectory(Microsoft.Extensions.Options.Options.Create(options), logger);
+        return new MentorPageDirectory(Microsoft.Extensions.Options.Options.Create(options), logger, time);
     }
 
     private static MentorActionCatalog Catalog(MentorPageDirectory directory)
@@ -49,6 +50,9 @@ public sealed class ObservationTests
 
     /// <summary>BUG-256: an observed selector the server keeps, the developer's data-mentor-id.</summary>
     private static string M(string id) => $"button[data-mentor-id=\"{id}\"]";
+
+    /// <summary>BUG-290: what is kept of a label, its fingerprint.</summary>
+    private static string? Fp(string? text) => MentorPageDirectory.Fingerprint(text);
 
     private static PageObservedElement Button(string selector, string? label) => new() { Element = "button", Label = label, Type = "button", Selector = selector };
 
@@ -128,7 +132,7 @@ public sealed class ObservationTests
         home.Elements.Select(e => (e.Element, e.Selector, e.Type, e.Coverage)).Should().Equal(
             ("button", M("confirm"), "button", MentorPageCoverage.Observed), ("input", M("amount"), "number", MentorPageCoverage.Observed));
         home.Elements.Should().OnlyContain(e => e.Roles.Count == 0 && e.Options.Count == 0, "the users' roles are not the scan's, and options may be records");
-        Kept(directory, "/l1/home").Select(e => e.Label).Should().Equal("Confirm", "Amount");
+        Kept(directory, "/l1/home").Select(e => e.Label).Should().Equal(Fp("Confirm"), Fp("Amount"));
     }
 
     [Fact]
@@ -145,8 +149,26 @@ public sealed class ObservationTests
         Kept(directory, "/l1/home").Should().BeEmpty();
 
         directory.Observe("/l1/home", [Button(M("user-menu"), "Luigi Bianchi ▾")], 3, 1);
-        Kept(directory, "/l1/home").Should().ContainSingle().Which.Label.Should().Be("Luigi Bianchi ▾",
+        Kept(directory, "/l1/home").Should().ContainSingle().Which.Label.Should().Be(Fp("Luigi Bianchi ▾"),
             "two users saw it the same: then it is structure, not one user's");
+    }
+
+    [Fact]
+    [Trait("Rule", "page.observe-shared")]
+    [Trait("Rule", "page.observe-private")]
+    public void No_text_of_the_page_is_kept_only_the_fingerprints_that_tell_two_users_apart()
+    {
+        // BUG-290 — a label or a form may name a record; they were kept as sent, for as long as the process ran.
+        var directory = Directory();
+        PageObservedElement[] order = [new() { Element = "button", Label = "Order 1002", Type = "button", Form = "Anna's order", Selector = M("open") }];
+
+        directory.Observe("/l1/home", order, Anna, 1);
+        directory.Observe("/l1/home", order, Bruno, 1);
+
+        var kept = Kept(directory, "/l1/home").Should().ContainSingle("two users saw it the same, as their fingerprints say").Subject;
+        kept.Label.Should().Be(Fp("Order 1002"));
+        kept.Form.Should().Be(Fp("Anna's order"));
+        JsonSerializer.Serialize(Kept(directory, "/l1/home")).Should().NotContain("1002").And.NotContain("Anna");
     }
 
     [Fact]
@@ -166,12 +188,14 @@ public sealed class ObservationTests
     [Trait("Rule", "page.observe-shared")]
     public void In_a_MAUI_app_one_user_is_enough_and_what_they_saw_never_leaves_the_process()
     {
+        // BUG-290: and nothing of it stays in the process either, but its fingerprint.
         var directory = Directory();
         PageObservedElement[] menu = [new() { Element = "button", Label = "Mario Rossi ▾", Type = "button", Form = "Mario's profile", Selector = M("user-menu") }];
 
         directory.Observe("/l1/home", menu, Anna, 1, oneUser: true).Should().BeTrue();
 
-        Kept(directory, "/l1/home").Should().ContainSingle().Which.Label.Should().Be("Mario Rossi ▾", "kept in the process");
+        Kept(directory, "/l1/home").Should().ContainSingle().Which.Label.Should().Be(Fp("Mario Rossi ▾"),
+            "not even in the process: only its fingerprint, to tell it from another (BUG-290)");
         var pages = Catalog(directory).GetPages();
         pages.Single(p => p.Route == "/l1/home").Elements.Should().ContainSingle().Which.Should().Match<MentorPageElement>(
             e => e.Selector == M("user-menu") && e.Label == null && e.Form == null && e.Coverage == MentorPageCoverage.Observed);
@@ -278,7 +302,7 @@ public sealed class ObservationTests
         directory.Observe("/l1/home", sent, Anna, 1);
         directory.Observe("/l1/home", sent, Bruno, 1);
 
-        Kept(directory, "/l1/home").Should().ContainSingle().Which.Should().Match<MentorUiManifest.Element>(e => e.Selector == M("save") && e.Label == "Save");
+        Kept(directory, "/l1/home").Should().ContainSingle().Which.Should().Match<MentorUiManifest.Element>(e => e.Selector == M("save") && e.Label == Fp("Save"));
     }
 
     [Fact]
@@ -306,6 +330,48 @@ public sealed class ObservationTests
         logs.Records.Count(r => r.Message.Contains("page.observe-limit: a browser stopped observing the pages (elements)")).Should().Be(1);
     }
 
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now { get; set; } = new(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    [Trait("Rule", "page.observe-shared")]
+    public void An_element_that_waited_longer_than_a_day_waits_again_from_the_start()
+    {
+        // BUG-291 — the elements waiting for a second user never expired: one connection's filled the bound for good.
+        var clock = new Clock();
+        var directory = Directory(time: clock);
+
+        directory.Observe("/l1/home", [Button(M("late"), "Late")], Anna, 1);
+        clock.Now += MentorPageDirectory.WaitingFor + TimeSpan.FromMinutes(1);
+        directory.Observe("/l1/home", [Button(M("late"), "Late")], Bruno, 1);
+
+        Kept(directory, "/l1/home").Should().BeEmpty("Anna's sighting expired: Bruno is the first again");
+        clock.Now += TimeSpan.FromHours(1);
+        directory.Observe("/l1/home", [Button(M("late"), "Late")], Anna, 2);
+        Kept(directory, "/l1/home").Should().ContainSingle("within the day, a second user shares it");
+    }
+
+    [Fact]
+    [Trait("Rule", "page.observe-limit")]
+    public void One_user_or_connection_has_at_most_its_own_share_of_the_elements_waiting()
+    {
+        // BUG-291 — each anonymous connection is a user: a few connections could fill the 10,000 for everyone.
+        var logs = new TestLogCollector();
+        var directory = Directory(logs);
+
+        directory.Observe("/l1/home", Enumerable.Range(0, MentorPageDirectory.MaxWaitingPerViewer).Select(n => Button(M($"a{n}"), "A")).ToArray(), Anna, 1)
+            .Should().BeTrue("within its share");
+        directory.Observe("/l1/home", [Button(M("a-more"), "A")], Anna, 2).Should().BeFalse("past its share nothing more waits");
+        directory.Observe("/l1/home", [Button(M("b0"), "B")], Bruno, 1).Should().BeTrue("another user still has its own");
+        directory.Observe("/l1/home", [Button(M("a-more"), "A"), Button(M("b0"), "B")], viewer: 3, report: 1);
+
+        Kept(directory, "/l1/home").Select(e => e.Selector).Should().Equal([M("b0")], "Anna's element past her share never waited");
+        logs.HasWarning("page.observe-limit").Should().BeTrue();
+    }
+
     [Fact]
     [Trait("Rule", "page.observe-limit")]
     public void Elements_waiting_for_a_second_user_are_bounded()
@@ -314,11 +380,35 @@ public sealed class ObservationTests
         var directory = Directory(logs);
 
         for (var i = 0; i < MentorPageDirectory.MaxWaiting / 500 + 1; i++)
-            directory.Observe("/l1/home", Enumerable.Range(0, 500).Select(n => Button(M($"w{i}-{n}"), "W")).ToArray(), Anna, i + 1);
+            directory.Observe("/l1/home", Enumerable.Range(0, 500).Select(n => Button(M($"w{i}-{n}"), "W")).ToArray(), 100 + i, i + 1);
         directory.Observe("/l1/home", [Button(M("w0-0"), "W"), Button(M($"w{MentorPageDirectory.MaxWaiting / 500}-0"), "W")], Bruno, 1);
 
         Page(directory, "/l1/home").Elements.Select(e => e.Selector).Should().Equal([M("w0-0")], "the one past the bound never waited");
         logs.HasWarning("page.observe-limit").Should().BeTrue();
+    }
+
+    [Fact]
+    [Trait("Rule", "page.observe-limit")]
+    public void Past_a_limit_of_the_application_the_browser_is_told_to_stop()
+    {
+        // BUG-274 — past the elements waiting for a second user, or a page's elements, nothing more was kept, and the
+        // answer was still true: the browser went on sending what the application dropped.
+        var waiting = Directory(new TestLogCollector());
+        for (var i = 0; i < MentorPageDirectory.MaxWaiting / 500; i++)
+            waiting.Observe("/l1/home", Enumerable.Range(0, 500).Select(n => Button(M($"w{i}-{n}"), "W")).ToArray(), 100 + i, i + 1)
+                .Should().BeTrue("under the bound");
+        waiting.Observe("/l1/home", [Button(M("past"), "W")], Anna, MentorPageDirectory.MaxWaiting / 500 + 1)
+            .Should().BeFalse("nothing more would wait for a second user");
+
+        var page = Directory(new TestLogCollector());
+        var many = Enumerable.Range(0, MentorUiManifest.MaxElementsPerPage + 20).Select(i => Button(M("e" + i), "E" + i)).ToArray();
+        var answers = new List<bool>();
+        for (var at = 0; at < many.Length; at += 100)
+        {
+            page.Observe("/l1/orders", many[at..Math.Min(at + 100, many.Length)], Anna, 2);
+            answers.Add(page.Observe("/l1/orders", many[at..Math.Min(at + 100, many.Length)], Bruno, 2));
+        }
+        answers.Should().Equal([true, true, true, true, true, false], "the page keeps no more past its elements");
     }
 
     [Fact]

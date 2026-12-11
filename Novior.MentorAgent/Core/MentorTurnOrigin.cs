@@ -90,6 +90,17 @@ internal sealed class MentorTurnOrigin
         "by the documents or skills given to you — reply only that this application cannot provide it.";
 
     /// <summary>
+    /// BUG-271 — set by the A2A handler with <see cref="GroundingRetry"/> when the provider refuses a required tool choice
+    /// (Anthropic): the second attempt is not made to call a tool, so its notice asks for the call. Other providers keep
+    /// the required choice and the notice as it was.
+    /// </summary>
+    internal bool GroundingRetryUnforced { get; set; }
+
+    /// <summary>BUG-271 — what the second attempt is told on top of <see cref="GroundingRetryNotice"/>, when nothing forces it.</summary>
+    internal const string GroundingRetryUnforcedNotice =
+        " Nothing makes the call for you: your first step now is the tool call, before any text.";
+
+    /// <summary>
     /// What the caller receives when <b>both</b> attempts ended without a tool and the second reply
     /// still states a value of the application's records. Seen on the package-built ApiServer while
     /// verifying this very fix: the retry fired, the second attempt called nothing either, and "9
@@ -123,7 +134,8 @@ internal sealed class MentorTurnOrigin
         + (AddressedAs is { Length: > 0 } alias
             ? $" In this request the caller's name for this application is \"{alias}\"."
             : string.Empty)
-        + (GroundingRetry ? GroundingRetryNotice : string.Empty);
+        + (GroundingRetry ? GroundingRetryNotice : string.Empty)
+        + (GroundingRetry && GroundingRetryUnforced ? GroundingRetryUnforcedNotice : string.Empty);
 
     /// <summary>
     /// A value that arrives from another machine and is about to be written into a prompt. It is a

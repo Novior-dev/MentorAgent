@@ -35,7 +35,7 @@ compatible.
 
 | Version | Fixes |
 |---|---|
-| 1.5.x (latest minor) | ✅ Every fix |
+| 1.6.x (latest minor) | ✅ Every fix |
 | Earlier minor versions | ❌ Upgrade to the latest minor version, which is compatible |
 | Release candidates and previews | ❌ |
 
@@ -47,9 +47,9 @@ pipeline runs in Novior's Azure DevOps and is not part of this repository. For e
 1. builds the library from a clean checkout and runs the whole test suite with the release checks on;
 2. pushes the public snapshot of the source to [Novior-dev/MentorAgent](https://github.com/Novior-dev/MentorAgent)
    and tags it `v<version>`;
-3. builds the five packages from a clean clone of that public snapshot, so each package's `.nuspec` names that
+3. builds the seven packages from a clean clone of that public snapshot, so each package's `.nuspec` names that
    commit and its SourceLink points to it on GitHub;
-4. checks the packages before anything is published: five of them, each with the version being released, the
+4. checks the packages before anything is published: seven of them, each with the version being released, the
    public commit and its SBOM;
 5. pushes them to nuget.org, with their symbols (`.snupkg`) to the NuGet symbol server, and attaches the same
    `.nupkg` files to the GitHub release `v<version>`.
@@ -68,7 +68,8 @@ To check a package you downloaded:
 The same commit, built in the same folder, gives the same DLLs. Built in another folder, the two packages with
 Razor components, `Novior.MentorAgent` and `Novior.MentorAgent.Abstractions`, differ only in the fields tied to
 the PDB (its timestamp, the MVID and the PDB id), because the Razor compiler writes the path of the `.razor` files
-into the PDB. The DLLs of the other three packages are the same byte for byte. Compare the DLLs, not the whole
+into the PDB. The DLLs of Server, Blazor and Declarative are the same byte for byte; for Scanner and Cli this is
+checked at each release, on the candidate built from a clean copy. Compare the DLLs, not the whole
 `.nupkg`: its SBOM carries the date and a new namespace at every pack.
 
 ## Software bill of materials (SBOM)
@@ -83,11 +84,13 @@ supplier and lists:
 
 The tool has two limits. The list of packages also has some that are used only to build: the SBOM tool itself,
 and the previous version of the package, which the build compares the new one against. And it leaves out the
-dependencies between the five MentorAgent packages, which the `.nuspec` lists.
+dependencies between the seven MentorAgent packages, which the `.nuspec` lists.
 
 You find it:
 
 - in the NuGet global packages folder, after a restore:
   `~/.nuget/packages/novior.mentoragent/<version>/_manifest/spdx_2.2/manifest.spdx.json`
-  (`%UserProfile%\.nuget\packages\…` on Windows), and the same for the other four packages;
+  (`%UserProfile%\.nuget\packages\…` on Windows), and the same for the other library packages. The CLI, a .NET
+  tool, is there only as a local tool (`dotnet tool restore`); installed with `-g` it is under
+  `~/.dotnet/tools/.store/novior.mentoragent.cli/<version>/`;
 - inside the `.nupkg` itself, which is a zip file, downloaded from nuget.org or from the GitHub release.

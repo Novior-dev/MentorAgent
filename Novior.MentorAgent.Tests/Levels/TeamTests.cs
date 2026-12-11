@@ -435,6 +435,29 @@ public sealed class TeamTests
             .Should().Be(1);
     }
 
+    [Fact]
+    public async Task Each_member_is_named_as_who_answers_with_its_team_once_in_the_turn()
+    {
+        // Story 1942 — OnAgentAnswering, as OnTeamMemberSpeaking, but once per member in the turn: a member that
+        // speaks again in a second round is not a second answerer.
+        await using var host = MentorHostFixture.Create(withRecorder: true);
+        host.Chat!.SayRepeatedly("my contribution", 20);
+
+        await RunAsync(host, Team(name: "Risk Committee", maxIterations: 4, roles: ["Analyst", "Approver"]));
+
+        var answerers = host.Recorder!.Log
+            .Where(e => e.Event == nameof(RecordingStateService.NotifyAgentAnswering))
+            .Select(e => (MentorAnswerer)e.Args[0]!)
+            .ToList();
+        var speaking = host.Recorder!.Log
+            .Count(e => e.Event == nameof(RecordingStateService.NotifyTeamMemberSpeaking));
+
+        answerers.Select(a => a.Name).Should().BeEquivalentTo(["Analyst", "Approver"],
+            "each member once, though members spoke {0} times", speaking);
+        answerers.Should().OnlyContain(a => a.Kind == MentorAnswererKind.TeamMember && a.Team == "Risk Committee");
+        speaking.Should().BeGreaterThan(2, "the control: members spoke more than once each");
+    }
+
     // ── Termination ─────────────────────────────────────────────────────────────
 
     [Fact]

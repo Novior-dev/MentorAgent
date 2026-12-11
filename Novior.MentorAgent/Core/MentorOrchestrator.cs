@@ -178,6 +178,34 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     internal bool RequireToolOnNextTurn { get; set; }
 
     /// <summary>
+    /// BUG-271 — whether the model refuses a <b>required</b> tool choice, so <see cref="RequireToolOnNextTurn"/> must not
+    /// send one. Anthropic's client for Microsoft.Extensions.AI turns <see cref="ChatToolMode.RequireAny"/> into
+    /// <c>tool_choice: any</c>, which Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 answer with
+    /// 400: the A2A task of the second attempt failed. Known from the provider the chat client, the strong one or the
+    /// agent of Path B names in its <see cref="ChatClientMetadata"/>: <c>"anthropic"</c>, the name the <c>Anthropic</c>
+    /// package gives. A client that names no provider, or another, keeps the required choice, as before.
+    /// </summary>
+    internal bool RequiredToolChoiceRefused => _requiredToolChoiceRefused ??=
+        NamesAnthropic(_options.ChatClient) || NamesAnthropic(_options.StrongChatClient) || NamesAnthropic(_options.Agent);
+
+    private bool? _requiredToolChoiceRefused;
+    private bool _requiredToolChoiceRefusedSaid;
+
+    /// <summary>BUG-271 — whether <paramref name="client"/>, a chat client or an agent, says its provider is Anthropic.</summary>
+    internal static bool NamesAnthropic(object? client)
+    {
+        var metadata = client switch
+        {
+            IChatClient chat => chat.GetService(typeof(ChatClientMetadata)) as ChatClientMetadata,
+            AIAgent agent    => agent.GetService(typeof(ChatClientMetadata)) as ChatClientMetadata
+                                ?? (agent.GetService(typeof(IChatClient)) as IChatClient)?.GetService(typeof(ChatClientMetadata))
+                                   as ChatClientMetadata,
+            _                => null,
+        };
+        return string.Equals(metadata?.ProviderName, "anthropic", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Asks the classifier model one question about a reply that was written <b>without any tool</b>:
     /// does it state a value of the application's live records? Used only by the A2A handler, and only
     /// after a second tool-less attempt (BUG-081). A model judges it, not a pattern: "9 clienti
@@ -350,6 +378,20 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         if (await TenantRefusalAsync(cts.Token) is { } tenantRefusal)
         {
             if (tenantRefusal.Length > 0) _stateService.NotifyError(L.Get(tenantRefusal));
+            _stateService.NotifyBusyChanged(false);
+            _currentCts = null;
+            return;
+        }
+
+        // Story 1850 — an assistant the application turned off (IMentorAssistantStatus.IsOn false) answers no turn: refused
+        // here, before anything is built, asked of the model or written in the history. The widget closes its input; this
+        // is every other way in — the hub, /mentor/chat, A2A, a host's own call. A turn already running ends as before.
+        if (AssistantTurnedOff())
+        {
+            _logger.LogInformation("[MentorAgent] The assistant is turned off: the turn is refused, the model is not called.");
+            var offText = L.Get("assistant.off");
+            if (Turn is { } refusedTurn) (refusedTurn.RefusalCode, refusedTurn.RefusalText) = ("assistant.off", offText);
+            _stateService.NotifyError(offText);
             _stateService.NotifyBusyChanged(false);
             _currentCts = null;
             return;
@@ -865,7 +907,15 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         // after the first iteration by itself, which is what keeps this from looping).
         var requireTool = RequireToolOnNextTurn;
         RequireToolOnNextTurn = false;
-        ChatToolMode toolMode = requireTool ? ChatToolMode.RequireAny : ChatToolMode.Auto;
+        // BUG-271 — a provider that refuses a required tool choice gets Auto: the second attempt's notice asks for the call.
+        ChatToolMode toolMode = requireTool && !RequiredToolChoiceRefused ? ChatToolMode.RequireAny : ChatToolMode.Auto;
+        if (requireTool && RequiredToolChoiceRefused && !_requiredToolChoiceRefusedSaid)
+        {
+            _requiredToolChoiceRefusedSaid = true;
+            _logger.LogDebug(
+                "[MentorAgent:A2A] The provider is Anthropic, which refuses a required tool choice on its latest models: " +
+                "the second attempt at an A2A request asks for the tool call in its notice instead of requiring it.");
+        }
 
         if (_pathBTools is not { Count: > 0 } tools)
         {
@@ -1227,6 +1277,24 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     }
 
     /// <summary>The turn the gate's decisions belong to (story 180).</summary>
+    /// <summary>
+    /// Story 1850 — whether the application turned its assistant off. A status that cannot be read is not a switch
+    /// turned off: the turn goes on, and a warning says why it was not refused.
+    /// </summary>
+    private bool AssistantTurnedOff()
+    {
+        if (_sp.GetService<IMentorAssistantStatus>() is not { } status) return false;
+        try
+        {
+            return !status.IsOn;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[MentorAgent] IMentorAssistantStatus.IsOn could not be read: the turn is not refused.");
+            return false;
+        }
+    }
+
     private MentorTurnContext? Turn => _turnContext ??= _sp.GetService<MentorTurnContext>();
     private MentorTurnContext? _turnContext;
 
@@ -1830,6 +1898,10 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             _discoveryResult = await AsThisSessionSeesItAsync(_discovery.Discover(), ct);
             // Story 1570 — the teams of the IMentorTeamSource(s), asked for this session, with the session's actions.
             _discoveryResult = await WithSourceTeamsAsync(_discoveryResult, ct);
+            // BUG-272 — the gate knows a source's team as a team: its tool is MentorAgent's, not an action the policies
+            // decide, and its provenance is the application's.
+            _uiMiddleware.SessionTeamTools = _discoveryResult.Level3Teams
+                .Select(t => MentorUtils.ToSnakeCase(t.Attribute.Name)).ToHashSet(StringComparer.Ordinal);
             // Story 1639 — the recipes of the IMentorRecipeSource(s), asked once for this session.
             _sourceRecipes = await LoadSourceRecipesAsync(ct);
             // BUG-246 — the servers' tools once the session's actions and teams are known: a name one of them, or
@@ -1837,6 +1909,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             _mcpTools = await _mcpToolsBuilder.BuildAsync(NamesTaken(_discoveryResult), ct);
             // Story 1877 — the gate names the server of each of them in its requests and decisions.
             _uiMiddleware.McpServerOfTool = new Dictionary<string, string>(_mcpToolsBuilder.ServerOfTool, StringComparer.Ordinal);
+            // Story 760 — and the roles their servers' Tools give them, offered and checked as an action's.
+            _uiMiddleware.McpRolesOfTool = new Dictionary<string, string[]>(_mcpToolsBuilder.RolesOfTool, StringComparer.Ordinal);
             // #23 — resolved here rather than inside BuildAllTools because building an agent is
             // asynchronous (a definition may be read from disk) and BuildAllTools is not.
             _externalAgents = await ResolveExternalAgentsAsync(_discoveryResult, ct);
@@ -1867,6 +1941,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             }
 
             _coordinator = coordinator;
+            if (Turn is { } answerers) answerers.CoordinatorName = coordinator.Name ?? "main_coordinator";   // story 1942
 
             if (_quietBuild)
             {
@@ -2038,6 +2113,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             var name = source.GetType().FullName ?? source.GetType().Name;
             var loaded = new List<MentorRecipeDefinition>();
             var rejected = new List<MentorRecipeRejection>();
+            var versions = new List<MentorRecipeVersion>();
             try
             {
                 var given = await source.LoadAsync(context, ct);
@@ -2055,6 +2131,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                     {
                         recipes.Add(recipe);
                         loaded.Add(definition);
+                        // Story 1978 — the version the session turns it off by, for the bridge to compare.
+                        versions.Add(new(recipe.Route, recipe.Name, MentorRecipeRegistry.KeyOf(recipe).Version));
                     }
                 }
             }
@@ -2065,14 +2143,14 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 rejected.Add(new("", name, MentorRecipeRejectionReasons.SourceFailed, ex.GetType().Name));
             }
 
-            ReportRecipeSource(name, context.SessionId, loaded, rejected);
+            ReportRecipeSource(name, context.SessionId, loaded, versions, rejected);
         }
 
         return recipes;
     }
 
     private void ReportRecipeSource(string source, string? sessionId, List<MentorRecipeDefinition> loaded,
-        List<MentorRecipeRejection> rejected)
+        List<MentorRecipeVersion> versions, List<MentorRecipeRejection> rejected)
     {
         if (rejected.Count > 0)
             _logger.LogWarning("[MentorAgent] recipe.rejected-with-reason: recipe source {Source} left out: {Rejected}.", source,
@@ -2089,6 +2167,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             Source    = source,
             SessionId = sessionId,
             Loaded    = loaded,
+            Versions  = versions,
             Rejected  = rejected,
             Timestamp = DateTimeOffset.UtcNow,
         };
@@ -2340,6 +2419,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 result = new([], [new(name, MentorAgentRejectionReasons.SourceFailed, ex.GetType().Name)]);
             }
 
+            // Story 1943 — what the source declared remote, for IMentorAgentCatalog: kept across sessions, also when the
+            // source fails this time (it declares nothing then, and nothing is taken away).
+            _sp.GetService<MentorAgentCatalog>()?.Declare(name, result.RemoteAgents);
             ReportAgentSource(name, context.SessionId, result);
         }
 
@@ -2657,7 +2739,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             // Story 1288 — the page's UI actions are tools of each run, called by the agent through the gate.
             _pageActions = new UIActionTools(_pageContext, _stateService, uiActionsLogger,
                 _sp.GetService<MentorRecipeRegistry>(), _sp.GetService<IMentorRecipeRunner>(),
-                _sp.GetService<Microsoft.AspNetCore.Components.NavigationManager>(), () => _sourceRecipes);
+                _sp.GetService<Microsoft.AspNetCore.Components.NavigationManager>(), () => _sourceRecipes,
+                // BUG-287 — the session's recipes turned off, and who reports one: one browser never turns it off for all.
+                _sp.GetService<MentorRecipeSessionOff>(), ct => _uiMiddleware.ReadUserAsync(ct));
             _uiMiddleware.PageActions = _pageActions;
             _uiMiddleware.PageActionsChanged = LeaveOutPageActionsAsync;
 
@@ -2754,7 +2838,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                     forcibleAction,
                     navigationTool,
                     forcing ? ClassifyRequestAsync : null,
-                    forcing ? WaysOut(discovery) : null);
+                    forcing ? WaysOut(discovery) : null,
+                    // 749 — a provider that refuses a required tool choice: the call is asked for instead.
+                    () => RequiredToolChoiceRefused);
 
                 if (forcibleRead is not null)
                     BuildLog.LogInformation(
@@ -2807,7 +2893,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 _otherAssistantNames = [.. OtherAssistantNames(discovery)];
                 pipeline = _forcedRead = new ForcedReadChatClient(
                     pipeline, everyRead, ClassifyRequestAsync, WaysOut(discovery),
-                    loggerFactory.CreateLogger<ForcedReadChatClient>());
+                    loggerFactory.CreateLogger<ForcedReadChatClient>(),
+                    () => RequiredToolChoiceRefused);   // 749 — the call is asked for instead
                 BuildLog.LogInformation(
                     "[MentorAgent] Questions about a value of the records are answered after a read (RequireLookupForRecordQuestions), " +
                     "chosen among every declared read: there is no semantic tool filtering to select among them.");
@@ -3146,7 +3233,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         var state = _stateService;
         var log = _logger;
 
-        return AIFunctionFactory.Create(
+        // BUG-275: marked, so that the gate decides the action named, as on Path A.
+        return Middleware.UIActionTools.AsDispatcher(AIFunctionFactory.Create(
             async (
                 [System.ComponentModel.Description("UI action name (e.g. highlight_row, open_modal, set_field)")]
                 string actionName,
@@ -3192,7 +3280,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 }
             },
             name: "invoke_ui_action",
-            description: "Invokes a direct UI action on the current page: highlight rows, open modals, pre-fill form fields, scroll to an element. Use this BEFORE or ALONGSIDE business tools for a seamless user experience.");
+            description: "Invokes a direct UI action on the current page: highlight rows, open modals, pre-fill form fields, scroll to an element. Use this BEFORE or ALONGSIDE business tools for a seamless user experience."));
     }
 
     // -- Navigation Tool -------------------------------------------------------
@@ -3228,7 +3316,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 // before the new page has registered its actions: take it back before asking for the navigation, so
                 // only the new page's SignalReady counts (BUG-194). Not for the page already shown: Blazor does not
                 // initialize it again, and no new signal would come.
-                var shown = IsShown(sp, page.Url);
+                // BUG-276 — on the hub the page is the client's: shown when the path its snapshot says is the one asked.
+                var client = pageCtx is MentorPageContext snapshot ? snapshot.ClientPage : default;
+                var shown = IsShown(sp, page.Url) || (client.Path is { } clientPath && SamePagePath(clientPath, page.Url));
                 var alreadyShown = page.HasUIActions && shown;
                 if (page.HasUIActions && !alreadyShown && pageCtx is MentorPageContext context && CanReceivePageReady(sp))
                     context.TakeReadySignalBack();
@@ -3236,8 +3326,11 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 // page.left-not-offered — the page being left keeps its UI actions until Blazor disposes it, after the
                 // next page has initialized, and a page without UI actions is not waited for at all: take them back
                 // before asking for the navigation, so the next request offers only the actions of the page now
-                // shown. Only with a circuit: a hub, SSE or A2A turn has its actions from the client's snapshot.
-                if (!shown && pageCtx is MentorPageContext left && CanReceivePageReady(sp))
+                // shown. With a circuit, and on the hub, whose actions came from the client's snapshot (BUG-276): up to 1.5.0
+                // the rest of a hub turn offered the actions of the page left, and the model read them executed while the
+                // client ignored them. A client that does not say its path is taken to change page. An SSE or A2A turn has no
+                // page, so no UI action.
+                if (!shown && pageCtx is MentorPageContext left && (CanReceivePageReady(sp) || client.FromClient))
                     left.TakeUIActionsBack();
 
                 state.NotifyNavigationRequested(url);
@@ -3298,13 +3391,19 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
 
         try
         {
-            static string PathOf(string relative) => relative.Split('?', '#')[0].Trim('/');
-            return string.Equals(PathOf(nav.ToBaseRelativePath(nav.Uri)), PathOf(url), StringComparison.OrdinalIgnoreCase);
+            return SamePagePath(nav.ToBaseRelativePath(nav.Uri), url);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
             return false;
         }
+    }
+
+    /// <summary>Whether two relative URLs name the same page: the same path, whatever the query, fragment or slashes.</summary>
+    internal static bool SamePagePath(string a, string b)
+    {
+        static string PathOf(string relative) => relative.Split('?', '#')[0].Trim('/');
+        return string.Equals(PathOf(a), PathOf(b), StringComparison.OrdinalIgnoreCase);
     }
 
     // -- Memory Tools ----------------------------------------------------------
@@ -3324,7 +3423,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             ) =>
             {
                 await memory.RememberAsync(key, value, ct);
-                log.LogDebug("[MentorAgent] Memory saved: {Key} = {Value}", key, value);
+                log.LogDebug("[MentorAgent] Memory saved: '{Key}'.", key);   // BUG-293: never what the fact says
                 return MentorUtils.ToolSuccess();
             },
             name: "remember",
@@ -3520,12 +3619,16 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     /// Which tools only read (<c>ReadOnly</c>, <c>IsReadOnlyAction</c>): a read that ran beside a declined action is
     /// not reported as something that was done.
     /// </param>
+    /// <param name="answered">
+    /// Story 1942 — the agents whose words are the answer, in the order they spoke; not called when nobody answered.
+    /// </param>
     internal static string DelegationResult(
         AgentResponse response,
         ILogger logger,
         string? requestedSpecialist,
         IReadOnlyCollection<string> remoteAgentNames,
-        Func<string, bool>? isReadOnly = null)
+        Func<string, bool>? isReadOnly = null,
+        Action<IReadOnlyList<string>>? answered = null)
     {
         // Who spoke and with what, never what was said: enough to tell "the router answered in
         // prose" from "the specialist failed" from "the specialist called a tool and stopped",
@@ -3564,7 +3667,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 m.Role == ChatRole.Assistant
                 && !string.Equals(m.AuthorName, MentorPromptBuilder.HandoffRouterName, StringComparison.OrdinalIgnoreCase)));
 
-            return AnswerSource(Authors(spoken), tookPart, requestedSpecialist, remoteAgentNames, logger)
+            var answeredBy = Authors(spoken);
+            answered?.Invoke(answeredBy);   // story 1942
+            return AnswerSource(answeredBy, tookPart, requestedSpecialist, remoteAgentNames, logger)
                    + string.Join("\n\n", fromSpecialists);
         }
 
@@ -3985,8 +4090,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     /// <summary>
     /// Which actions tool filtering may send on a turn where none cleared the threshold (BUG-106): an
     /// application action that needs no confirmation (attribute, <c>RequiresApproval</c> predicate) and no
-    /// role, or an MCP tool its server marks <c>readOnlyHint</c> — its own word that it changes nothing.
-    /// Any other action may write, and a write never travels on a turn that matched nothing.
+    /// role, or an MCP tool that only reads — its server marks it <c>readOnlyHint</c>, or its rules say
+    /// <c>ReadOnly</c> (story 760) — and requires no role. Any other action may write, and a write never travels on
+    /// a turn that matched nothing.
     /// </summary>
     private Func<string, bool> IsZeroMatchEligible(DiscoveryResult discovery)
     {
@@ -4008,6 +4114,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         return name => !_confirmations.IsDeclaredConfirmationGated(name)
                        && !gated.Contains(name)
                        && !_mcpToolsBuilder.NotReadOnlyToolNames.Contains(name)
+                       // Story 760 — an MCP tool with roles is gated as an action with roles is.
+                       && !_mcpToolsBuilder.RolesOfTool.ContainsKey(name)
                        && (ungated.Contains(name) || _mcpToolsBuilder.ReadOnlyToolNames.Contains(name));
     }
 
@@ -4024,11 +4132,13 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         bool Forcible(string name) => eligible(name)
             && (_confirmations.IsDeclaredReadOnly(name) || _mcpToolsBuilder.ReadOnlyToolNames.Contains(name));
 
-        if (!discovery.Level1Methods.Any(m => Forcible(m.ToolName)) && _mcpToolsBuilder.ReadOnlyToolNames.Count == 0)
+        // Story 760 — an MCP tool that only reads but requires a role is no more forcible than such an action.
+        if (!discovery.Level1Methods.Any(m => Forcible(m.ToolName)) && !_mcpToolsBuilder.ReadOnlyToolNames.Any(Forcible))
         {
             // Two different fixes, so two different sentences: a read that also needs a role is declared, but
             // never travels without a match and is never forced (a confirmation makes the claim void).
-            if (discovery.Level1Methods.Any(m => _confirmations.IsDeclaredReadOnly(m.ToolName)))
+            if (discovery.Level1Methods.Any(m => _confirmations.IsDeclaredReadOnly(m.ToolName))
+                || _mcpToolsBuilder.ReadOnlyToolNames.Any(_mcpToolsBuilder.RolesOfTool.ContainsKey))
                 _logger.LogWarning(
                     "[MentorAgent] RequireLookupForRecordQuestions is on, but every action declared read-only also " +
                     "requires a role (RequiredRoles), and such an action is never required — it has no effect.");
@@ -4415,14 +4525,22 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
 
     /// <summary>
     /// BUG-246 — the names a tool of an MCP server may not have, ignoring case: MentorAgent's own tools, the teams', and
-    /// the application's actions, of the application and of this session.
+    /// the application's actions, of the application and of this session. BUG-295: the actions of the specialists and of
+    /// the members of a team too. A server's tool with such a name was read by the gate as that action, and the
+    /// application's governor and policies decided it as if it were: an action turned on, or a confirmation taken away,
+    /// reached the server's tool.
     /// </summary>
     private HashSet<string> NamesTaken(DiscoveryResult session)
     {
         var all = _discovery.Discover();
         var taken = new HashSet<string>(Middleware.MentorAgentUIMiddleware.LibraryTools, StringComparer.OrdinalIgnoreCase);
-        taken.UnionWith(all.Level1Methods.Concat(session.Level1Methods).Select(m => m.ToolName));
-        taken.UnionWith(all.Level3Teams.Concat(session.Level3Teams).Select(t => MentorUtils.ToSnakeCase(t.Attribute.Name)));
+        foreach (var discovery in new[] { all, session })
+        {
+            taken.UnionWith(discovery.Level1Methods.Select(m => m.ToolName));
+            taken.UnionWith(discovery.Level2Agents.SelectMany(a => a.Methods).Select(m => m.ToolName));
+            taken.UnionWith(discovery.Level3Teams.SelectMany(t => t.Members).SelectMany(m => m.Tools).Select(m => m.ToolName));
+            taken.UnionWith(discovery.Level3Teams.Select(t => MentorUtils.ToSnakeCase(t.Attribute.Name)));
+        }
         return taken;
     }
 
@@ -4499,6 +4617,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 // fact removed (BUG-076).
                 var logger = _logger;
                 var confirmations = _confirmations;
+                var turn = Turn;
+                var stateService = _stateService;
+                var catalog = _sp.GetService<MentorAgentCatalog>();
 
                 // Which specialists are another system (BUG-082): the ones this turn was TOLD about
                 // — configured, or built. A peer that was down when the session was built is in every
@@ -4522,7 +4643,21 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                                 // leaves the process (BUG-080).
                                 SpecialistMarker.Apply(request, specialist),
                                 cancellationToken: cancellationToken),
-                            logger, specialist, remoteNames, confirmations.IsDeclaredReadOnly),
+                            logger, specialist, remoteNames, confirmations.IsDeclaredReadOnly,
+                            // Story 1942 — who answered, in order: another system's agent if the turn was told it is
+                            // remote, or a source declared it remote (IMentorAgentCatalog); else a specialist.
+                            answeredBy =>
+                            {
+                                if (turn is null) return;
+                                var declared = catalog?.RemoteAgents.Select(a => a.Name) ?? [];
+                                foreach (var name in answeredBy)
+                                {
+                                    var remote = remoteNames.Contains(name, StringComparer.OrdinalIgnoreCase)
+                                                 || declared.Contains(name, StringComparer.OrdinalIgnoreCase);
+                                    turn.AnnounceAnswerer(stateService, new MentorAnswerer(
+                                        remote ? MentorAnswererKind.Remote : MentorAnswererKind.Specialist, name));
+                                }
+                            }),
                     name: "route_to_specialist",
                     description: "Routes the request to one of the specialized agents and returns that agent's answer. " +
                                  "Call it whenever the request belongs to one of them: " +

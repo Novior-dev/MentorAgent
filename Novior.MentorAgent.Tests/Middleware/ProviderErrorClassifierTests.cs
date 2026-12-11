@@ -67,6 +67,25 @@ public sealed class ProviderErrorClassifierTests
         msg.Should().NotBe(ProviderErrorClassifier.Describe(new Exception("unrelated"), En));
     }
 
+    // BUG-285 — the other providers' words for busy: Anthropic's 529, a model Google cannot serve now, Google's 429 as
+    // its SDK's exception says it, without the code.
+    [Theory]
+    [InlineData("Status Code: 529\n{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}")]
+    [InlineData("The model is overloaded. Please try again later.")]
+    [InlineData("Resource has been exhausted (e.g. check quota).")]
+    public void A_busy_provider_in_its_own_words_says_the_service_is_busy(string provider)
+    {
+        Classify(provider).Should().Be(Classify("HTTP 429 (rate_limit_exceeded)"));
+    }
+
+    [Fact]
+    public void A_quota_spent_that_sends_to_the_billing_stays_generic()
+    {
+        // Not busy: waiting does not help, the project's plan does. An operator problem, like a refused key.
+        Classify("Resource has been exhausted: you exceeded your current quota, please check your plan and billing details.")
+            .Should().Be(ProviderErrorClassifier.Describe(new Exception("anything at all"), En));
+    }
+
     [Theory]
     [InlineData("HTTP 401 (invalid_api_key): Incorrect API key provided: sk-abc123xyz")]
     [InlineData("The API deployment for this resource does not exist: gpt-5-turbo")]

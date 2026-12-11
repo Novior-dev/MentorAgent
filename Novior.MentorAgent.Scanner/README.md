@@ -5,7 +5,7 @@ Development-time scan of a Blazor application's pages for the AutoMentor of Novi
 Reference it in Debug only, and register it under `#if DEBUG`, next to `AddMentorAgent()` with the AutoMentor on:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.5.0" Condition="'$(Configuration)' == 'Debug'" />
+<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.6.0" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
 ```csharp
@@ -67,8 +67,9 @@ The full guide, with the options and the limits of this version, is in the READM
 - In a MAUI app the scan clicks with the app's own user: use it only with a build that points to development data.
   The WebView's DevTools port stays open on the loopback until the app closes.
 - While it scans, the browser's DevTools port is open on the loopback: a program running on this machine could connect
-  to it. It closes when the scan ends, and the browser's profile is deleted. Disposed without being stopped, the
-  application waits for the scan to close the browser, 15 seconds at most.
+  to it. It closes when the scan ends, and the browser's profile is deleted; on a very busy machine the profile can
+  stay until the next scan, which deletes it. Disposed without being stopped, the application waits for the scan to
+  close the browser, 15 seconds at most.
 - If the application ends without stopping, for example killed by the debugger's Stop: on Windows the browser runs in
   a job object of its own and closes with the application. Where Windows refuses the job, the log says so. On Linux and
   macOS, and where the job was refused, the browser and its port stay open until the next scan starts, which closes

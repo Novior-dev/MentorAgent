@@ -119,9 +119,15 @@ internal sealed record MentorRecipeStep(MentorRecipeStepKind Kind, string Select
 /// <summary>What the browser answers: done, or the step that could not be done and why. Never a value of the page.</summary>
 internal sealed record MentorRecipeOutcome(bool Done, int Step, string? Reason);
 
-/// <summary>A step as the browser runs it, with its parameter already replaced by the model's value.</summary>
+/// <summary>
+/// A step as the browser runs it, with its parameter already replaced by the model's value. <paramref name="Page"/>
+/// (BUG-286): the path of the page the server checked the recipe's route on, as the client itself said it; a client of
+/// the hub that shows another page runs nothing and answers <see cref="MentorRecipeRegistry.WrongPage"/>. A field of
+/// each step, not an argument of the message: a client that does not know it ignores it, where an argument more would
+/// stop it from running any recipe.
+/// </summary>
 internal sealed record MentorRecipeStepCall(string Kind, string Selector, string? Value,
-    string? Cell = null, string? Target = null, string? Filter = null);
+    string? Cell = null, string? Target = null, string? Filter = null, string? Page = null);
 
 /// <summary>Where a recipe runs: the user's browser, through the scope's JavaScript runtime or the hub.</summary>
 internal interface IMentorRecipeRunner
@@ -135,9 +141,17 @@ internal interface IMentorRecipeRunner
     string? PagePath => null;
 }
 
-/// <summary>A recipe that could not be done (<c>recipe.element-missing</c>): it is turned off, and the gate says so.</summary>
-internal sealed class MentorRecipeNotDoneException(string recipe, int step, string reason)
-    : Exception($"The recipe '{recipe}' could not be done: step {step + 1}, the element is {reason}. It is now off; do not try it again.")
+/// <summary>
+/// A recipe that could not be done (<c>recipe.element-missing</c>), and the gate says so. <paramref name="off"/>: the
+/// reason says the recipe does not work on its page, and it is off for the session at least (BUG-287); otherwise the
+/// model may try again with other values. A browser on another page than the one that offered it ran nothing
+/// (<see cref="MentorRecipeRegistry.WrongPage"/>, BUG-286), and the recipe stays on.
+/// </summary>
+internal sealed class MentorRecipeNotDoneException(string recipe, int step, string reason, bool off)
+    : Exception(reason == MentorRecipeRegistry.WrongPage
+        ? $"The recipe '{recipe}' was not run: the user's browser is no longer on the page that offers it."
+        : $"The recipe '{recipe}' could not be done: step {step + 1}, the element is {reason}. " +
+          (off ? "It is now off; do not try it again." : "It is still on: check the values before trying it again."))
 {
     internal string Recipe { get; } = recipe;
     internal int Step { get; } = step;
@@ -165,8 +179,11 @@ internal sealed class MentorRecipeRegistry
     private static (string Route, string Name, string Version) OffKey(MentorRecipe recipe)
         => (recipe.Route, recipe.Name, Versions.GetValue(recipe, Version));
 
-    /// <summary>The digest of what a recipe does: not where it came from, nor who wins over a UI action.</summary>
-    internal static string Version(MentorRecipe recipe) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+    /// <summary>
+    /// The digest of what a recipe does: not where it came from, nor who wins over a UI action. 64 lowercase hexadecimal
+    /// characters, as a SHA-256 is written and as the bridge's contract reads it.
+    /// </summary>
+    internal static string Version(MentorRecipe recipe) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
     {
         recipe.Name,
         recipe.Description,
@@ -184,6 +201,7 @@ internal sealed class MentorRecipeRegistry
         Check(recipe);
         _recipes[Key(recipe)] = recipe;
         _off.TryRemove(OffKey(recipe), out _);
+        _reports.TryRemove(OffKey(recipe), out _);
     }
 
     /// <summary>Throws an <see cref="ArgumentException"/> saying what does not hold in the recipe.</summary>
@@ -303,6 +321,49 @@ internal sealed class MentorRecipeRegistry
     /// <summary>Turns a recipe off, with why.</summary>
     internal void TurnOff(MentorRecipe recipe, string reason) => _off[OffKey(recipe)] = reason;
 
+    /// <summary>
+    /// BUG-286 — what a client of the hub answers when it shows another page than the one the recipe was offered on: it ran
+    /// nothing, and the recipe works.
+    /// </summary>
+    internal const string WrongPage = "wrong-page";
+
+    // ── BUG-287: who turns a recipe off ────────────────────────────────────────────
+
+    /// <summary>How many signed-in users must find a recipe broken before it is off for everyone.</summary>
+    internal const int UsersToTurnOff = 3;
+
+    private readonly ConcurrentDictionary<(string Route, string Name, string Version), HashSet<long>> _reports = new();
+
+    /// <summary>
+    /// Whether a run not done for <paramref name="reason"/> says that the recipe does not work on its page: an element of a
+    /// step not there, not the kind the step acts on, a step the runner does not know, a header with no order. Every
+    /// other reason depends on the model's values (<c>no-row</c>, <c>no-option</c>), on the page's state or the user
+    /// (<c>hidden</c>, <c>disabled</c>, <c>excluded</c>, <c>sensitive</c>, <c>not-sorted</c>, <c>error</c>): the recipe
+    /// stays on.
+    /// </summary>
+    internal static bool Breaks(string? reason) => reason is "missing" or "wrong-element" or "unknown-step" or "no-sort-state";
+
+    /// <summary>
+    /// A run of <paramref name="recipe"/> that a breaking reason stopped, in the browser of <paramref name="viewer"/>
+    /// (<see cref="MentorPageDirectory.ViewerOf"/>; null for no signed-in user). The recipe is off for everyone when
+    /// <see cref="UsersToTurnOff"/> users found it so: one browser, which its user controls, cannot turn it off for the
+    /// others, and an anonymous one never counts. True when this report turned it off.
+    /// </summary>
+    internal bool Report(MentorRecipe recipe, string reason, long? viewer)
+    {
+        if (!Breaks(reason) || viewer is not { } who) return false;
+        var key = OffKey(recipe);
+        var users = _reports.GetOrAdd(key, _ => []);
+        lock (users)
+        {
+            if (!users.Add(who) || users.Count < UsersToTurnOff) return false;
+        }
+        return _off.TryAdd(key, reason);
+    }
+
+    /// <summary>What a recipe turned off is known by, for the session's own list (<see cref="MentorRecipeSessionOff"/>).</summary>
+    internal static (string Route, string Name, string Version) KeyOf(MentorRecipe recipe) => OffKey(recipe);
+
     internal bool IsOff(MentorRecipe recipe) => _off.ContainsKey(OffKey(recipe));
 
     /// <summary>Whether a recipe of that name is off, on any route.</summary>
@@ -396,4 +457,18 @@ internal sealed class MentorRecipeRegistry
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString(),
     };
+}
+
+/// <summary>
+/// BUG-287 — the recipes turned off for one session: a run that a breaking reason stopped
+/// (<see cref="MentorRecipeRegistry.Breaks"/>) is not offered again to that session at once, while the others still
+/// have it until <see cref="MentorRecipeRegistry.UsersToTurnOff"/> users found it so. One per scope, like the session.
+/// </summary>
+internal sealed class MentorRecipeSessionOff
+{
+    private readonly ConcurrentDictionary<(string Route, string Name, string Version), byte> _off = new();
+
+    internal void TurnOff(MentorRecipe recipe) => _off[MentorRecipeRegistry.KeyOf(recipe)] = 0;
+
+    internal bool IsOff(MentorRecipe recipe) => _off.ContainsKey(MentorRecipeRegistry.KeyOf(recipe));
 }

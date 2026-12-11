@@ -3,16 +3,44 @@
 [![NuGet](https://img.shields.io/nuget/v/Novior.MentorAgent.svg)](https://www.nuget.org/packages/Novior.MentorAgent)
 [![Downloads](https://img.shields.io/nuget/dt/Novior.MentorAgent.svg)](https://www.nuget.org/packages/Novior.MentorAgent)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Build](https://dev.azure.com/novior/Novior/_apis/build/status/6?branchName=master)](https://dev.azure.com/novior/Novior/_build/latest?definitionId=6&branchName=master)
+
+An AI model that calls your app's methods must respect your users' roles and ask before it changes data.
+MentorAgent enforces both in your application, not in the prompt.
+
+<p align="center">
+  <img src="docs/images/widget-confirmation.png" width="400"
+  alt="The MentorAgent chat widget asking the user to confirm a note on case C-2026-0102, with Cancel and Confirm buttons.">
+</p>
 
 MentorAgent is an open-source .NET library that puts AI agents inside your applications, under your rules: your C#
 methods become tools, and on each one you declare which roles may use it and whether the user must confirm it first.
 Use the ready-made chat widget in Blazor and MAUI, or connect any front end (React, Angular, Vue, mobile) over SignalR
 or SSE; AI assistants and other agents reach the same tools over MCP and A2A.
 
+- **Roles, checked twice.** An action that requires a role is offered to the model only when the signed-in user
+  holds it, and the call is checked again before it runs.
+- **Writes ask by default.** A `[MentorAction]` that declares neither `ReadOnly` nor `RequiresConfirmation` waits
+  for the user to confirm it in the chat.
+- **The same checks on every entry point.** The widget, the SignalR hub, the SSE endpoint, MCP and A2A apply the
+  same rules. MCP and A2A callers cannot confirm: an action that asks for confirmation is left out of `/mcp` and
+  of the A2A card, and a call that would need a confirmation is refused.
+- **A record of the decisions.** What was allowed, refused, confirmed or stopped reaches your
+  `IMentorActionObserver`, for logs and audit trails.
+- **The rest in the same setup.** Multi-agent teams, RAG, memory and cost control are configured in the same
+  `AddMentorAgent()` call.
+
+**Requirements:** .NET 10, and a model behind an `IChatClient` (Microsoft.Extensions.AI): Azure OpenAI, OpenAI,
+Ollama, any provider that offers one.
+
 **Website:** [mentoragent.net](https://mentoragent.net) · **Documentation:** [docs.mentoragent.net](https://docs.mentoragent.net) · **Blog:** [mentoragent.net/blog](https://mentoragent.net/blog)
 
-Built on Microsoft Agent Framework, with any provider that offers an `IChatClient`: Azure OpenAI, OpenAI, Ollama and others.
+## What it adds to Microsoft Agent Framework
+
+MentorAgent is built on Microsoft Agent Framework, which gives agents, workflows and the protocols. MentorAgent adds
+what an application needs around them: roles declared on each method and checked on every call, a confirmation
+before an action changes data, a ready-made chat widget for Blazor and MAUI, and the same methods served over MCP
+and A2A under the same rules. More in
+[MentorAgent and Microsoft Agent Framework](https://mentoragent.net/blog/mentoragent-and-microsoft-agent-framework).
 
 ## Which package
 
@@ -89,19 +117,23 @@ The template is not a NuGet package yet: install it from a clone.
 
 - **Documentation:** [docs.mentoragent.net](https://docs.mentoragent.net)
 - **Website:** [mentoragent.net](https://mentoragent.net)
-- **The full reference:** [the package README](Novior.MentorAgent/README.md), the same as on
-  [nuget.org](https://www.nuget.org/packages/Novior.MentorAgent)
+- **The full reference:** [the package README](Novior.MentorAgent/README.md) — every option, the gate, agents,
+  MCP, A2A and the AutoMentor; [nuget.org](https://www.nuget.org/packages/Novior.MentorAgent) shows a short page
+  with the quick start
 - **A running example:** the [demo](demo/), a small expense-claims app with MentorAgent inside
 - **Help and contributions:** [SUPPORT.md](SUPPORT.md), [CONTRIBUTING.md](CONTRIBUTING.md),
   [CODE_OF_CONDUCT.md](.github/CODE_OF_CONDUCT.md)
 - **Vulnerabilities:** [SECURITY.md](SECURITY.md) — privately, never in a public issue
+- **Security and privacy:** [THREAT-MODEL.md](THREAT-MODEL.md) — who can attack and what the library does about
+  it; [PRIVACY.md](PRIVACY.md) — what stays in your application and what leaves;
+  [the risks of LLM applications](docs/llm-risk-map.md)
 - **Accessibility:** [ACCESSIBILITY.md](ACCESSIBILITY.md) — what the widget meets, how it was tested, its limits, and
   where to report a barrier
 - **Action rules:** [ACTION-RULES.md](ACTION-RULES.md) — which methods become actions, and how roles
   and confirmations add up
 - **What changed:** [CHANGELOG.md](CHANGELOG.md)
-- **What 1.3.0 promises:** [the API notes](docs/api-notes-1.3.0.md) — which methods become actions, YAML agents
-  while the application runs, and the options that may change while it runs
+- **Run-time promises:** [the API notes](docs/api-notes-1.3.0.md) — YAML agents loaded while the application runs,
+  and the options that may change while it runs
 
 ## License
 

@@ -19,7 +19,7 @@ namespace Novior.MentorAgent.Abstractions.Interfaces;
 ///     PageContext
 ///         .SetPageName("Orders")
 ///         .Set("ActiveFilter", "Pending")
-///         .RegisterUIAction("highlight_row", "Highlights the row", id => HighlightRow((int)id!));
+///         .RegisterUIAction&lt;int&gt;("highlight_row", "Highlights the row", id => HighlightRow(id));
 /// }
 ///
 /// public void Dispose() => PageContext.Clear("Orders");

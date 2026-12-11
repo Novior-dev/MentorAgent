@@ -59,6 +59,56 @@ internal sealed class BrowserJob : IDisposable
     /// <summary>Whether the job is closed, and with it whatever of the browser was left in it.</summary>
     internal bool IsClosed => _handle.IsClosed;
 
+    /// <summary>
+    /// BUG-284: ends whatever of the browser still runs in the job, keeping the job open, so that <see cref="IsEmpty"/> can
+    /// tell when its processes are gone. A job already closed has nothing left to end.
+    /// </summary>
+    internal void Terminate()
+    {
+        if (OperatingSystem.IsWindows() && !_handle.IsClosed) TerminateJobObject(_handle, 1);
+    }
+
+    /// <summary>
+    /// BUG-284: whether none of the job's processes is left, so that none of them holds a file of the profile any more: a
+    /// process killed on a busy machine closes its files only when it is gone. A job closed, or one Windows does not
+    /// answer about, counts as empty: there is nothing more to wait for.
+    /// </summary>
+    internal bool IsEmpty
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows() || _handle.IsClosed) return true;
+            var info = new JobObjectBasicAccounting();
+            return !QueryInformationJobObject(_handle, JobObjectBasicAccountingInformation, ref info,
+                       (uint)Marshal.SizeOf<JobObjectBasicAccounting>(), IntPtr.Zero)
+                   || info.ActiveProcesses == 0;
+        }
+    }
+
+    private const int JobObjectBasicAccountingInformation = 1;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateJobObject(SafeJobHandle job, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryInformationJobObject(SafeJobHandle job, int infoClass, ref JobObjectBasicAccounting info,
+        uint length, IntPtr returnLength);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicAccounting
+    {
+        public long TotalUserTime;
+        public long TotalKernelTime;
+        public long ThisPeriodTotalUserTime;
+        public long ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount;
+        public uint TotalProcesses;
+        public uint ActiveProcesses;
+        public uint TotalTerminatedProcesses;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafeJobHandle CreateJobObject(IntPtr attributes, string? name);
 

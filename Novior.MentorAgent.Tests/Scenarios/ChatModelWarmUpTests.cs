@@ -76,45 +76,60 @@ public sealed class ChatModelWarmUpTests
         host.Logs.Records.Should().Contain(r => r.Level == LogLevel.Information && r.Message.Contains("ChatClient warmed up in"));
     }
 
-    [Fact]
-    public async Task With_the_option_the_first_turn_is_not_slower_than_the_next()
+    /// <summary>
+    /// A provider whose first request is slow — a cold connection, an empty cache, a local model being loaded — and that
+    /// notes who paid for it: the warm-up, or a turn.
+    /// </summary>
+    private sealed class ColdStart(TimeSpan delay)
     {
-        // A provider whose first request is slow: a cold connection, an empty cache, a local model being loaded.
-        static Func<Task> ColdOnce(TimeSpan delay)
-        {
-            var cold = true;
-            return async () =>
-            {
-                if (!cold) return;
-                cold = false;
-                await Task.Delay(delay);
-            };
-        }
+        private int _paid;
+        public volatile bool InTurn;
+        public int PaidByWarmUp, PaidByTurn;
 
-        var coldStart = TimeSpan.FromMilliseconds(1500);
+        public async Task BeforeRespond()
+        {
+            if (Interlocked.Exchange(ref _paid, 1) == 1) return;
+            if (InTurn) PaidByTurn++; else PaidByWarmUp++;
+            await Task.Delay(delay);
+        }
+    }
+
+    // Who paid for the slow first request, not how long the first turn took: a turn's time is everything else the
+    // turn does too, and under the load of the whole suite it alone went past a fixed limit. Only lower bounds are
+    // timed, and a busy machine can only lengthen them.
+    [Fact]
+    public async Task With_the_option_the_slow_first_request_is_the_warm_ups_and_not_the_first_turns()
+    {
+        var coldStart = TimeSpan.FromMilliseconds(500);
 
         await using (var warm = Host())
         {
-            warm.Chat!.BeforeRespond = ColdOnce(coldStart);
+            var provider = new ColdStart(coldStart);
+            warm.Chat!.BeforeRespond = provider.BeforeRespond;
             var warming = Stopwatch.StartNew();
             await RunWarmUpAsync(warm);
-            warming.Elapsed.Should().BeGreaterThanOrEqualTo(coldStart - TimeSpan.FromMilliseconds(50), "the warm-up paid for it");
+            warming.Elapsed.Should().BeGreaterThanOrEqualTo(coldStart - TimeSpan.FromMilliseconds(50), "the warm-up waited for it");
+            provider.PaidByWarmUp.Should().Be(1, "the warm-up's request is the provider's first");
 
+            provider.InTurn = true;
             warm.Chat.SayRepeatedly("Hello!", 2);
-            var first = Stopwatch.StartNew();
             await warm.RunTurnAsync("hello");
-            first.Stop();
-            first.Elapsed.Should().BeLessThan(coldStart / 2, "the first turn starts warm");
+            provider.PaidByTurn.Should().Be(0, "the first turn starts warm");
         }
 
         await using var cold = Host(chatModel: false);
-        cold.Chat!.BeforeRespond = ColdOnce(coldStart);
+        var unwarmedProvider = new ColdStart(coldStart);
+        cold.Chat!.BeforeRespond = unwarmedProvider.BeforeRespond;
         await RunWarmUpAsync(cold);
+        unwarmedProvider.PaidByWarmUp.Should().Be(0, "without the option the warm-up never calls the chat model");
+
+        unwarmedProvider.InTurn = true;
         cold.Chat.Say("Hello!");
         var unwarmed = Stopwatch.StartNew();
         await cold.RunTurnAsync("hello");
         unwarmed.Elapsed.Should().BeGreaterThanOrEqualTo(coldStart - TimeSpan.FromMilliseconds(50),
             "without the option the first turn pays for it, as before");
+        unwarmedProvider.PaidByTurn.Should().Be(1);
     }
 
     [Fact]

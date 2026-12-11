@@ -80,6 +80,15 @@ public static class ProviderErrorClassifier
                      "exceeded token rate limit"))
             return localizer.Get("error.providerBusy");
 
+        // The same, in the words of the other providers (BUG-285). Anthropic's 529 is "overloaded_error", and a model
+        // Google cannot serve now is "overloaded" too: busy, not broken. Google's 429 is RESOURCE_EXHAUSTED, and its
+        // SDK's exception keeps only the message, "Resource has been exhausted (e.g. check quota).", without the code.
+        // A message that sends the reader to the plan and the billing is a quota the project has spent: an operator
+        // problem, kept generic.
+        if (Contains(message, "overloaded")
+            || (Contains(message, "resource has been exhausted", "resource_exhausted") && !Contains(message, "billing")))
+            return localizer.Get("error.providerBusy");
+
         // The provider's own safety system. Kept on the existing guardrail wording so a user sees
         // one voice whether the block came from ours or theirs.
         if (Contains(message, "content_filter", "content management policy", "responsible ai"))

@@ -196,6 +196,36 @@ window.MentorAgent = {
         return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
     },
 
+    // BUG-281: the browser's time zone (an IANA name such as "Europe/Rome"), for the time of the messages.
+    timeZone: () => {
+        try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; }
+        catch { return null; }
+    },
+
+    // BUG-279: a touch screen without a mouse, whose keyboard has no Shift+Enter: there Enter goes to a new line.
+    isTouchPrimary: () => {
+        return !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+    },
+
+    // BUG-283: a phone's keyboard shrinks only the visual viewport (Chrome's default, and Safari's), and the panel of
+    // a narrow screen, as tall as the layout viewport, was scrolled until its header left the screen. The panel
+    // follows the visual viewport instead: its height and its top, as two variables on <html> that only the
+    // narrow-screen rule reads, set through the CSSOM as setRootVars does (BUG-213). Once per page; the widget calls
+    // it when the panel opens.
+    followKeyboard: () => {
+        const viewport = window.visualViewport;
+        if (!viewport || viewport.__mentorFollow) return;
+        viewport.__mentorFollow = true;
+        const root = document.documentElement.style;
+        const follow = () => {
+            root.setProperty('--bm-vv-height', viewport.height + 'px');
+            root.setProperty('--bm-vv-top', viewport.offsetTop + 'px');
+        };
+        viewport.addEventListener('resize', follow);
+        viewport.addEventListener('scroll', follow);
+        follow();
+    },
+
     // ── Voice Output (Speech Synthesis) — roadmap #17 ────────────────────────
     //
     // Speaking has to keep pace with the stream. It used to be one `speak()` call after the

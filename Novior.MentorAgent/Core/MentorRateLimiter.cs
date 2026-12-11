@@ -14,8 +14,12 @@ namespace Novior.MentorAgent.Core;
 /// Thread-safe via lock.
 ///
 /// Disabled if RateLimitPerUser = 0.
+///
+/// BUG-294: a key is an id or, for an MCP caller with none, an IP address. While there are counters a timer removes
+/// the expired ones once a window, so neither stays in memory long after its window: before, they went only at the
+/// cleanup every 500 calls, which a quiet application might never reach.
 /// </summary>
-public sealed class MentorRateLimiter
+public sealed class MentorRateLimiter : IDisposable
 {
     private readonly MentorOptions _options;
 
@@ -27,8 +31,25 @@ public sealed class MentorRateLimiter
     private int _callCount;
     private const int CleanupInterval = 500;
 
+    private readonly TimeProvider _time;
+    private ITimer? _sweep;
+
     public MentorRateLimiter(IOptions<MentorOptions> options)
-        => _options = options.Value;
+        : this(options, TimeProvider.System)
+    {
+    }
+
+    internal MentorRateLimiter(IOptions<MentorOptions> options, TimeProvider time)
+    {
+        _options = options.Value;
+        _time = time;
+    }
+
+    /// <summary>For the tests: how many keys the limiter holds.</summary>
+    internal int Count
+    {
+        get { lock (_lock) return _counters.Count; }
+    }
 
     /// <summary>
     /// Checks whether the user is allowed to send a message.
@@ -44,7 +65,7 @@ public sealed class MentorRateLimiter
         if (_options.RateLimitPerUser <= 0)
             return (true, int.MaxValue);
 
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         var window = TimeSpan.FromSeconds(_options.RateLimitWindowSecs);
         var limit = _options.RateLimitPerUser;
 
@@ -74,6 +95,13 @@ public sealed class MentorRateLimiter
                 _counters[userId] = (1, now);
                 result = (true, limit - 1);
             }
+
+            // BUG-294: the timer runs only while there are counters.
+            if (_sweep is null)
+            {
+                var period = window > TimeSpan.FromSeconds(1) ? window : TimeSpan.FromSeconds(1);
+                _sweep = _time.CreateTimer(static state => ((MentorRateLimiter)state!).Cleanup(), this, period, period);
+            }
         }
 
         // Periodic lazy cleanup: remove expired counters every CleanupInterval
@@ -95,7 +123,7 @@ public sealed class MentorRateLimiter
             if (!_counters.TryGetValue(userId, out var entry))
                 return 0;
 
-            var elapsed = DateTime.UtcNow - entry.WindowStart;
+            var elapsed = _time.GetUtcNow().UtcDateTime - entry.WindowStart;
             var remaining = window - elapsed;
             return remaining > TimeSpan.Zero ? (int)remaining.TotalSeconds : 0;
         }
@@ -108,7 +136,7 @@ public sealed class MentorRateLimiter
     internal void Cleanup()
     {
         var window = TimeSpan.FromSeconds(_options.RateLimitWindowSecs);
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         lock (_lock)
         {
             var expired = _counters
@@ -117,6 +145,22 @@ public sealed class MentorRateLimiter
                 .ToList();
             foreach (var key in expired)
                 _counters.Remove(key);
+
+            if (_counters.Count == 0 && _sweep is not null)
+            {
+                _sweep.Dispose();
+                _sweep = null;
+            }
+        }
+    }
+
+    /// <summary>Stops the timer that removes the expired counters.</summary>
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _sweep?.Dispose();
+            _sweep = null;
         }
     }
 }

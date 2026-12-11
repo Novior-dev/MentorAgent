@@ -48,6 +48,14 @@ internal static class MentorUserKey
                   System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("user:" + key.Value)))[..10]
             : "a caller with no id";
 
+    /// <summary>
+    /// BUG-293 — <see cref="LogTag"/> for a key already read (<see cref="Of"/>, with a tenant or an anonymous session in
+    /// front when there is one): for a <c>NameIdentifier</c> alone it is the same fingerprint.
+    /// </summary>
+    internal static string LogTagOf(string key)
+        => "caller#" + Convert.ToHexString(
+               System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("user:" + key)))[..10];
+
     private static (string Claim, string Value)? Take(string claim, string? value)
         => string.IsNullOrEmpty(value) ? null : (claim, value);
 }

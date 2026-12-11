@@ -87,12 +87,18 @@ public sealed class RecipeBrowserTests
             RecipeGridPage.FilterDelay.TryRemove(Run, out _);
             RecipeGridPage.Intermediate.TryRemove(Run, out _);
             RecipeGridPage.FilterIgnored.TryRemove(Run, out _);
+            RecipeGridPage.FirstDrawDelay.TryRemove(Run, out _);
             await Browser.DisposeAsync();
             await App.DisposeAsync();
         }
     }
 
-    internal static async Task<Site> OpenAsync(MentorRecipe? recipe, string page = "form", IMentorRecipeSource? source = null)
+    /// <param name="firstDraw">
+    /// How long the grid holds its rows after its first render: a virtualized grid that measures itself a round trip
+    /// later, on a busy machine, made certain.
+    /// </param>
+    internal static async Task<Site> OpenAsync(MentorRecipe? recipe, string page = "form", IMentorRecipeSource? source = null,
+                                               TimeSpan? firstDraw = null)
     {
         var chat = new FakeChatClient();
         var observer = new RecordingActionObserver();
@@ -135,6 +141,7 @@ public sealed class RecipeBrowserTests
             if (!answer.IsSuccessStatusCode)
                 throw new InvalidOperationException($"The site answered {(int)answer.StatusCode}: {await answer.Content.ReadAsStringAsync()}");
         }
+        if (firstDraw is { } hold) RecipeGridPage.FirstDrawDelay[run] = (int)hold.TotalMilliseconds;
         var browser = await CdpBrowser.StartAsync(CdpBrowser.Find(null)!, CancellationToken.None);
         await browser.OpenAsync(new Uri($"{app.Urls.First()}/recipes/{page}?run={run}"), Wait, CancellationToken.None);
 
@@ -143,6 +150,17 @@ public sealed class RecipeBrowserTests
         {
             if (DateTime.UtcNow > until) throw new TimeoutException("The page did not become interactive.");
             await Task.Delay(100);
+        }
+
+        // Bug 2000: interactive is not drawn. The virtualized grid draws its rows a round trip after its first render, and
+        // under load a test began before them: a recipe with a filter, which does not wait for the first rows (1639), wrote
+        // in it. The grid's page is ready once a row with its key is there; a grid drawn late is the redraw button's case.
+        while (page == "grid" && !(await browser.EvaluateAsync(
+                   "[...document.querySelectorAll('#orders tbody tr td:nth-child(1)')].some(td => td.textContent.trim())",
+                   CancellationToken.None)).GetBoolean())
+        {
+            if (DateTime.UtcNow > until) throw new TimeoutException("The grid did not draw its rows.");
+            await Task.Delay(50);
         }
 
         return new Site { App = app, Browser = browser, Chat = chat, Observer = observer, Run = run, Logs = logs };
@@ -220,7 +238,7 @@ public sealed class RecipeBrowserTests
 
     [BrowserFact]
     [Trait("Rule", "recipe.element-missing")]
-    public async Task A_recipe_whose_element_is_gone_is_not_done_turns_off_and_the_form_is_not_saved()
+    public async Task A_recipe_whose_element_is_gone_is_not_done_turns_off_in_its_session_and_the_form_is_not_saved()
     {
         await using var site = await OpenAsync(Order(new MentorRecipeStep(MentorRecipeStepKind.Click, "#coupon")));
         site.Chat.CallTool("create_order", Anna).Say("It did not work.");
@@ -230,7 +248,8 @@ public sealed class RecipeBrowserTests
         RecipeFormPage.Saved.ContainsKey(site.Run).Should().BeFalse("the runner stopped before the save, and looked for no other element");
         site.Observer.Steps("create_order").Should().Equal(["Allowed/allowed", "Failed/element-missing"]);
         site.Observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be("step 6: missing");
-        site.App.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("create_order").Should().BeTrue();
+        site.App.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("create_order")
+            .Should().BeFalse("one browser turns it off in its session only (BUG-287)");
     }
 
     private static MentorRecipe OpenOrder(string? filter = null) => new()
@@ -279,10 +298,20 @@ public sealed class RecipeBrowserTests
     public async Task A_row_step_waits_for_a_filter_slower_than_a_quiet_while_and_finds_the_row_without_scrolling()
     {
         await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
+        // The grid draws its rows a round trip after the page. Under the release gate's load the step ran before, and the
+        // grid's rows drawn while the filter's answer was coming were taken for it: the step scrolled early (a bug of the
+        // runner, fixed in 1.7.0).
+        // This test is about a filter slower than a quiet while.
+        await UntilAsync(site, "document.querySelectorAll('#orders tbody tr td').length > 0", "the grid did not draw its rows");
         RecipeGridPage.FilterDelay[site.Run] = 1000;   // the server's round trip under load, far longer than 150 ms of quiet
         RecipeGridPage.Intermediate[site.Run] = true;  // and a render at once, the rows as they were (fixes 1639)
+        // When the step scrolls, from the filter's input. As in #2097, the answer, a round trip to a busy server, may come
+        // after the 5 seconds the step waits for it, and the step scrolls then, as it is written to: no answer taken early.
         await site.Browser.EvaluateAsync(
-            "window.scrolls = 0; document.getElementById('orders').addEventListener('scroll', () => window.scrolls++); true",
+            "window.firstScroll = null; window.inputAt = 0;"
+            + " document.getElementById('orders').addEventListener('scroll', () => {"
+            + " if (window.firstScroll === null) window.firstScroll = performance.now() - window.inputAt; });"
+            + " document.getElementById('filter').addEventListener('input', () => { window.inputAt = performance.now(); }); true",
             CancellationToken.None);
         var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
 
@@ -290,8 +319,10 @@ public sealed class RecipeBrowserTests
             CancellationToken.None)).Should().Be(new MentorRecipeOutcome(true, 2, null));
 
         (await OpenedAsync(site)).Should().Be(280);
-        (await site.Browser.EvaluateAsync("window.scrolls", CancellationToken.None))
-            .GetInt32().Should().Be(0, "the runner waited for the filter's answer: the rows were never scrolled");
+        var firstScroll = await site.Browser.EvaluateAsync("window.firstScroll", CancellationToken.None);
+        if (firstScroll.ValueKind != JsonValueKind.Null)
+            firstScroll.GetDouble().Should().BeGreaterThanOrEqualTo(StillMilliseconds(),
+                "the runner waited for the filter's answer, at most its 5 seconds: the rows were not scrolled before");
         (await site.Browser.EvaluateAsync("document.querySelector('#orders table').className", CancellationToken.None))
             .GetString().Should().Contain("renders-1", "the page rendered once before its filtered rows came");
     }
@@ -362,7 +393,9 @@ public sealed class RecipeBrowserTests
     [Trait("Rule", "recipe.row")]
     public async Task A_row_already_shown_is_taken_without_writing_in_the_filter()
     {
-        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
+        // Bug 2000: under load the grid had not drawn its rows when the test began, and the step wrote in the filter. The
+        // grid holds them here, as under load, and the test begins once the rows are there.
+        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid", firstDraw: TimeSpan.FromMilliseconds(800));
         var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
 
         (await runner.RunAsync(MentorRecipeRegistry.Steps(OpenOrder(filter: "#filter"), new Dictionary<string, object?> { ["order"] = 2 }),
@@ -407,10 +440,16 @@ public sealed class RecipeBrowserTests
         // (recipe.row-excluded). Under the full suite's load it ran that early; this test is about the filter.
         await UntilAsync(site, "document.querySelectorAll('#orders tbody tr td').length > 0", "the grid did not draw its rows");
         RecipeGridPage.FilterDelay[site.Run] = 1000;
+        // When the step scrolls, from the filter's input. Taking the excluded row's change for the filter's answer, the step
+        // would scroll a quiet while after it, 170 ms. #2097: under the release gate's load the answer, a round trip to the
+        // busy server, came after the 5 seconds the step waits for it, and the step scrolled then, as it is written to (a
+        // page that answers late ends at `still`), and found the row once the answer came. That is no answer taken early.
         await site.Browser.EvaluateAsync(
-            "window.scrolls = 0; document.getElementById('orders').addEventListener('scroll', () => window.scrolls++);"
-            + " document.getElementById('filter').addEventListener('input', () => setTimeout(() =>"
-            + " document.getElementById('side-key').textContent = 'changed', 20)); true",
+            "window.firstScroll = null; window.inputAt = 0;"
+            + " document.getElementById('orders').addEventListener('scroll', () => {"
+            + " if (window.firstScroll === null) window.firstScroll = performance.now() - window.inputAt; });"
+            + " document.getElementById('filter').addEventListener('input', () => { window.inputAt = performance.now();"
+            + " setTimeout(() => document.getElementById('side-key').textContent = 'changed', 20); }); true",
             CancellationToken.None);
         var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
 
@@ -418,8 +457,19 @@ public sealed class RecipeBrowserTests
             CancellationToken.None)).Should().Be(new MentorRecipeOutcome(true, 2, null));
 
         (await OpenedAsync(site)).Should().Be(280);
-        (await site.Browser.EvaluateAsync("window.scrolls", CancellationToken.None))
-            .GetInt32().Should().Be(0, "a row that is never read changed: the step still waited for the filter's answer");
+        var firstScroll = await site.Browser.EvaluateAsync("window.firstScroll", CancellationToken.None);
+        if (firstScroll.ValueKind != JsonValueKind.Null)
+            firstScroll.GetDouble().Should().BeGreaterThanOrEqualTo(StillMilliseconds(),
+                "a row that is never read changed: the step still waited for the filter's answer, at most its 5 seconds");
+    }
+
+    /// <summary>How long a row step waits for the filter's answer: <c>STILL_MAX</c> of MentorRecipeRunner.js.</summary>
+    private static double StillMilliseconds()
+    {
+        var runner = File.ReadAllText(Path.Combine(RepoFiles.Root, RepoFiles.Abstractions, "wwwroot", "js", "MentorRecipeRunner.js"));
+        var still = System.Text.RegularExpressions.Regex.Match(runner, @"const STILL_MAX = (\d+);");
+        still.Success.Should().BeTrue("the runner says how long it waits for a page to be still");
+        return double.Parse(still.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     [BrowserFact]
@@ -509,7 +559,7 @@ public sealed class RecipeBrowserTests
     [BrowserFact]
     [Trait("Rule", "recipe.row")]
     [Trait("Rule", "recipe.element-missing")]
-    public async Task A_row_that_is_not_there_after_the_last_row_is_not_done_and_the_recipe_turns_off()
+    public async Task A_row_that_is_not_there_after_the_last_row_is_not_done_and_the_recipe_stays_on()
     {
         await using var site = await OpenAsync(OpenOrder(), "grid");
         site.Chat.CallTool("open_order", new { order = 999 }).Say("There is no such order.");
@@ -518,7 +568,8 @@ public sealed class RecipeBrowserTests
 
         RecipeGridPage.Opened.ContainsKey(site.Run).Should().BeFalse();
         site.Observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be("step 1: no-row");
-        site.App.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("open_order").Should().BeTrue();
+        site.App.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("open_order")
+            .Should().BeFalse("a row the model's value does not find is not a broken recipe (BUG-287)");
         (await site.Browser.EvaluateAsync("(() => { const o = document.getElementById('orders'); return o.scrollTop + o.clientHeight >= o.scrollHeight - 2; })()",
             CancellationToken.None)).GetBoolean().Should().BeTrue("it scrolled to the last row before giving up");
     }
@@ -556,6 +607,25 @@ public sealed class RecipeBrowserTests
             .GetBoolean().Should().BeTrue("a box already checked is left as it is");
         (await site.Browser.EvaluateAsync("document.getElementById('size-chosen').textContent", CancellationToken.None))
             .GetString().Should().Be("Large");
+    }
+
+    [BrowserFact]
+    [Trait("Rule", "recipe.element-missing")]
+    [Trait("Rule", "recipe.row-excluded")]
+    public async Task An_option_or_a_rows_button_inside_data_mentor_exclude_is_never_chosen_nor_clicked()
+    {
+        // BUG-288 — the combobox's options were looked for in the whole page, and the row's button was not checked.
+        await using var site = await OpenAsync(Order());
+        var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
+        Task<MentorRecipeOutcome> Run(params MentorRecipeStepCall[] steps) => runner.RunAsync(steps, CancellationToken.None);
+
+        (await Run(new MentorRecipeStepCall("choose", "#tone", "Warm"))).Should().Be(new MentorRecipeOutcome(false, 0, "no-option"));
+        (await Run(new MentorRecipeStepCall("row", "#guarded tbody tr", "4", "td:nth-child(1)", "button.open")))
+            .Should().Be(new MentorRecipeOutcome(false, 0, "excluded"));
+        (await site.Browser.EvaluateAsync(
+                "(document.getElementById('warm').dataset.clicked || '') + (document.querySelector('#guarded button').dataset.clicked || '')",
+                CancellationToken.None))
+            .GetString().Should().BeEmpty("nothing inside data-mentor-exclude was clicked");
     }
 
     [BrowserFact]
@@ -653,7 +723,7 @@ public sealed class RecipeBrowserTests
         observer.Steps("create_order").Should().Equal(["Allowed/allowed", "Executed/completed"]);
         observer.Steps("create_order_again").Should().Equal(["Allowed/allowed", "Failed/element-missing"]);
         observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be("step 6: missing");
-        registry.IsOff("create_order_again").Should().BeTrue();
+        registry.IsOff("create_order_again").Should().BeFalse("one browser turns it off in its session only (BUG-287)");
         registry.IsOff("create_order").Should().BeFalse();
     }
 }
@@ -679,6 +749,13 @@ public sealed class RecipeGridPage : ComponentBase
     /// <summary>Runs whose filter changes nothing: the rows stay as they were whatever is written in it.</summary>
     internal static readonly ConcurrentDictionary<string, bool> FilterIgnored = new();
 
+    /// <summary>
+    /// How long the grid holds its rows after its first render, in milliseconds, for a run: the page is interactive, its
+    /// grid has no row yet, as a virtualized grid on a busy machine (Bug 2000).
+    /// </summary>
+    internal static readonly ConcurrentDictionary<string, int> FirstDrawDelay = new();
+    private bool _held;
+
     public sealed record Line(int Id, string Customer);
 
     private static readonly IQueryable<Line> All = Enumerable.Range(1, Count).Select(i => new Line(i, $"Customer {i}")).AsQueryable();
@@ -696,14 +773,23 @@ public sealed class RecipeGridPage : ComponentBase
     private bool _drawing;
     private TaskCompletionSource? _drawn;
 
-    private IQueryable<Line> Items => _drawing ? Enumerable.Empty<Line>().AsQueryable()
+    private IQueryable<Line> Items => _drawing || _held ? Enumerable.Empty<Line>().AsQueryable()
         : string.IsNullOrWhiteSpace(_filter) || FilterIgnored.ContainsKey(Run)
         ? All
         : All.Where(l => l.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) == _filter.Trim());
 
-    protected override void OnAfterRender(bool firstRender)
+    protected override void OnInitialized() => _held = FirstDrawDelay.ContainsKey(Run);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender) RecipeFormPage.Circuits[Run] = Services;
+        if (!firstRender) return;
+        RecipeFormPage.Circuits[Run] = Services;
+        if (_held && FirstDrawDelay.TryGetValue(Run, out var hold))
+        {
+            await Task.Delay(hold);
+            _held = false;
+            StateHasChanged();
+        }
     }
 
     private void Open(Line line)
@@ -909,7 +995,12 @@ public sealed class RecipeFormPage : ComponentBase
                 + "<input id=\"mixed-filter\"><table id=\"mixed\"><tbody>"
                 + $"<tr><td>1</td><td>{open}</td></tr>"
                 + $"<tr data-mentor-exclude><td>2</td><td>{open}</td></tr>"
-                + $"<tr><td data-mentor-exclude>3</td><td>{open}</td></tr></tbody></table>");
+                + $"<tr><td data-mentor-exclude>3</td><td>{open}</td></tr></tbody></table>"
+                // BUG-288: a row whose button is excluded, and a combobox without aria-controls whose only option with the
+                // label asked is excluded.
+                + $"<table id=\"guarded\"><tbody><tr><td>4</td><td><span data-mentor-exclude>{open}</span></td></tr></tbody></table>"
+                + "<button type=\"button\" id=\"tone\" role=\"combobox\">Tone</button>"
+                + "<div data-mentor-exclude><div role=\"option\" id=\"warm\" onclick=\"this.dataset.clicked='1'\">Warm</div></div>");
 
             f.AddMarkupContent(60, "<button type=\"submit\" id=\"save\">Save</button>");
         }));

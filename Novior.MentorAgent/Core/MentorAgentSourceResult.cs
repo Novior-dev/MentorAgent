@@ -11,7 +11,17 @@ namespace Novior.MentorAgent.Core;
 /// </param>
 public sealed record MentorAgentSourceResult(
     IReadOnlyList<AIAgent> Agents,
-    IReadOnlyList<MentorAgentRejection> Rejected);
+    IReadOnlyList<MentorAgentRejection> Rejected)
+{
+    /// <summary>
+    /// The agents of other systems this source's agents talk to — an A2A agent the source built, say — with their name and
+    /// the address of their agent card. MentorAgent cannot tell a remote agent from a local one: declare them here, or
+    /// <see cref="IMentorAgentCatalog.RemoteAgents"/> does not list them. Only what this list says counts, also a name
+    /// that is not one of <see cref="Agents"/>; <see cref="MentorRemoteAgentInfo.Source"/> is set by MentorAgent. Empty
+    /// by default.
+    /// </summary>
+    public IReadOnlyList<MentorRemoteAgentInfo> RemoteAgents { get; init; } = [];
+}
 
 /// <summary>
 /// Something an <see cref="IMentorAgentSource"/> left out: a whole definition, or — when <see cref="Tool"/> is set —

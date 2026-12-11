@@ -134,6 +134,12 @@ public sealed record MentorRecipeSourceReport
     /// <summary>The recipes the session offers on their pages, as the source gave them, in its order.</summary>
     public required IReadOnlyList<MentorRecipeDefinition> Loaded { get; init; }
 
+    /// <summary>
+    /// For each recipe in <see cref="Loaded"/>, in its order: its route, its name and the version MentorAgent uses for it,
+    /// the same that turns it off. Empty when nothing loaded.
+    /// </summary>
+    public IReadOnlyList<MentorRecipeVersion> Versions { get; init; } = [];
+
     /// <summary>What was left out, by the source or by MentorAgent, and why. Empty when everything loaded as given.</summary>
     public required IReadOnlyList<MentorRecipeRejection> Rejected { get; init; }
 
@@ -147,6 +153,19 @@ public sealed record MentorRecipeSourceReport
 /// <param name="ReasonCode">A <see cref="MentorRecipeRejectionReasons"/> code.</param>
 /// <param name="Detail">What to correct. Never an exception's message: for <see cref="MentorRecipeRejectionReasons.SourceFailed"/>, only its type.</param>
 public sealed record MentorRecipeRejection(string Route, string Name, string ReasonCode, string? Detail);
+
+/// <summary>
+/// The version MentorAgent uses for a recipe it loaded: a recipe turned off is off in its route, its name and this
+/// version, and one whose version changed is on again.
+/// </summary>
+/// <param name="Route">The recipe's route.</param>
+/// <param name="Name">The recipe's name.</param>
+/// <param name="Version">
+/// A digest of what the recipe does, not of where it came from: 64 lowercase hexadecimal characters. Opaque: compare it
+/// only for equality, never order it,
+/// and expect a later MentorAgent to give another for the same recipe if a recipe gains a field.
+/// </param>
+public sealed record MentorRecipeVersion(string Route, string Name, string Version);
 
 /// <summary>
 /// The limits of a recipe, the same for every source, so that whoever approves recipes can refuse at once what MentorAgent

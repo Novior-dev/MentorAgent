@@ -95,6 +95,12 @@ internal sealed class MentorAgentUIMiddleware
     private readonly IServiceProvider? _services;
     private IChatClient? _classifierClient;
 
+    /// <summary>
+    /// BUG-269 — how many times the blocking gate closed the message on screen before its banner. The text after it
+    /// opens a new message, which the paragraph break of BUG-062 must not open.
+    /// </summary>
+    private int _messagesClosedByTheGate;
+
     private IChatClient? ClassifierClient()
     {
         if (_classifierClient is not null) return _classifierClient;
@@ -167,6 +173,11 @@ internal sealed class MentorAgentUIMiddleware
         string? textMessageId = null;
         var lastChar = '\n';
 
+        // BUG-269 — a message the gate closed before its banner is over: the text after the approval opens the next
+        // one, and a paragraph break at its start was a blank line on top of the reply. Buffered for moderation, the
+        // turn is still one message on screen, and the break stays.
+        var closedByTheGate = Volatile.Read(ref _messagesClosedByTheGate);
+
         await foreach (var update in innerAgent
             .RunStreamingAsync(messages, session, options, cancellationToken)
             .ConfigureAwait(false))
@@ -180,6 +191,12 @@ internal sealed class MentorAgentUIMiddleware
                 if (update.MessageId is { } id && textMessageId is not null && id != textMessageId)
                     boundary = true;
 
+                if (Volatile.Read(ref _messagesClosedByTheGate) is var closed && closed != closedByTheGate)
+                {
+                    closedByTheGate = closed;
+                    if (buffer is null) lastChar = '\n';
+                }
+
                 if (boundary && lastChar != '\n' && text[0] != '\n')
                     text = "\n\n" + text;
 
@@ -192,7 +209,10 @@ internal sealed class MentorAgentUIMiddleware
                 if (buffer is not null)
                     buffer.Append(text);                 // hold back for moderation
                 else
+                {
+                    Turn?.AnnounceCoordinator(_state);   // story 1942: who answers, before the text
                     _state.NotifyStreamingChunk(text);   // live streaming (default)
+                }
             }
 
             yield return update;
@@ -247,6 +267,8 @@ internal sealed class MentorAgentUIMiddleware
 
             if (block) withheld = "guardrail.unverified";
         }
+
+        Turn?.AnnounceCoordinator(_state);   // story 1942: who answers, before the text
 
         if (withheld is null)
         {
@@ -316,6 +338,24 @@ internal sealed class MentorAgentUIMiddleware
     {
         try
         {
+            // BUG-275 — on Path B the page's actions are reached through the invoke_ui_action dispatcher: the gate decides
+            // the action it names, as on Path A, with the action's name, text and argument. Up to 1.5.0 it decided only
+            // the dispatcher, a tool of the library, and the policies were never asked about a UI action on Path B.
+            var dispatched = PageActions is null
+                ? UIActionTools.DispatchedAction(context.Function, context.Arguments, _services?.GetService<IMentorPageContext>())
+                : null;
+            if (dispatched is not null)
+                return await InvokeGatedAsync(
+                    dispatched.ActionName,
+                    context.Arguments.Where(a => a.Key != "actionName"),
+                    ct => next(context, ct),
+                    cancellationToken,
+                    callId: context.CallContent?.CallId,
+                    agentKind: MentorAgentKind.Coordinator,
+                    agentName: agent?.Name,
+                    description: UIActionTools.DescriptionOf(dispatched),
+                    pageAction: true);
+
             return await InvokeGatedAsync(
                 context.Function.Name,
                 context.Arguments,
@@ -561,6 +601,7 @@ internal sealed class MentorAgentUIMiddleware
 
             // Commit any streaming text already received so the user sees the AI's
             // explanation BEFORE the confirmation banner appears.
+            Interlocked.Increment(ref _messagesClosedByTheGate);   // BUG-269
             _state.NotifyStreamingCompleted();
             _state.NotifyConfirmationRequired(req);
 
@@ -747,12 +788,19 @@ internal sealed class MentorAgentUIMiddleware
                 try { currentUri = _nav?.Uri ?? string.Empty; }
                 catch (InvalidOperationException) { currentUri = null; }   // no circuit: no page to move
 
+                // BUG-277 — on the hub the page is the client's, whatever the host's NavigationManager: a host with Razor
+                // components has one, never initialised in the hub's scope, and up to 1.5.0 the client was never moved. The
+                // path its snapshot says, when it says one; a client that does not say it is taken to be elsewhere.
+                var client = (_services?.GetService<IMentorPageContext>() as MentorPageContext)?.ClientPage ?? default;
+                if (currentUri is null && client.FromClient)
+                    currentUri = client.Path ?? string.Empty;
+
                 // Navigate only if not already on the destination page
                 if (currentUri is not null && !currentUri.EndsWith(navUrl, StringComparison.OrdinalIgnoreCase))
                 {
                     _logger.LogDebug("[MentorAgent] Auto-navigation -> {Url}", navUrl);
                     // page.left-not-offered — as navigate_to does: the page being left offers none of its UI actions
-                    // to the next request of the run. A readable Uri means a circuit.
+                    // to the next request of the run. A readable Uri means a circuit; else the page is a hub client's.
                     (_services?.GetService<IMentorPageContext>() as MentorPageContext)?.TakeUIActionsBack();
                     _state.NotifyNavigationRequested(navUrl);
                 }
@@ -814,6 +862,33 @@ internal sealed class MentorAgentUIMiddleware
     internal IReadOnlyDictionary<string, string>? McpServerOfTool { get; set; }
 
     /// <summary>
+    /// Story 760 — the roles of the tools of the MCP servers the coordinator was built with, by the tool's name, from their
+    /// server's <c>Tools</c>: what <see cref="GetRequiredRoles"/> gives for a tool that is not an action. Set by the
+    /// orchestrator with <see cref="McpServerOfTool"/>.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string[]>? McpRolesOfTool { get; set; }
+
+    /// <summary>
+    /// BUG-272 — the tool names of the teams this session was built with, the code's and those of the
+    /// <c>IMentorTeamSource</c>(s). A source's team is the session's, not the discovery's: looked up in
+    /// <see cref="MentorDiscoveryService.Discover"/> alone, its tool was taken for an application's action the policies
+    /// decide, with an <see cref="MentorActionProvenance.Unknown"/> provenance. Set by the orchestrator after it asked the
+    /// sources; null until then, and the discovery's teams are what is known.
+    /// </summary>
+    internal IReadOnlySet<string>? SessionTeamTools { get; set; }
+
+    /// <summary>
+    /// BUG-272 — whether <paramref name="toolName"/> is the tool of a team: one of the discovery's, or one of this session's
+    /// (<see cref="SessionTeamTools"/>), with <paramref name="comparison"/> on the snake_case of the team's name.
+    /// </summary>
+    private bool IsTeamTool(string toolName, StringComparison comparison)
+    {
+        _discoveryCache ??= _discovery.Discover();
+        return _discoveryCache.Level3Teams.Any(t => string.Equals(MentorUtils.ToSnakeCase(t.Attribute.Name), toolName, comparison))
+               || SessionTeamTools?.Any(t => string.Equals(t, toolName, comparison)) == true;
+    }
+
+    /// <summary>
     /// Story 1877 — who provides a tool. A page's action (a UI action, a form, a recipe) is the application's. On the
     /// coordinator, as <see cref="IsApplicationAction"/> reads it: a name an action of the application has is the
     /// application's, then MentorAgent's own tools, then a team (its exact name), then the tools of the MCP servers.
@@ -830,8 +905,7 @@ internal sealed class MentorAgentUIMiddleware
             if (_discoveryCache.Level1Methods.Any(m => string.Equals(m.ToolName, toolName, StringComparison.Ordinal)))
                 return (MentorActionProvenance.Application, null);
             if (LibraryTools.Contains(toolName)) return (MentorActionProvenance.Library, null);
-            if (_discoveryCache.Level3Teams.Any(t =>
-                    string.Equals(MentorUtils.ToSnakeCase(t.Attribute.Name), toolName, StringComparison.Ordinal)))
+            if (IsTeamTool(toolName, StringComparison.Ordinal))
                 return (MentorActionProvenance.Application, null);
             if (McpServerOfTool is { } servers && servers.TryGetValue(toolName, out var server))
                 return (MentorActionProvenance.McpServer, server);
@@ -867,8 +941,7 @@ internal sealed class MentorAgentUIMiddleware
             return true;
         if (LibraryTools.Contains(toolName)) return false;
 
-        return !_discoveryCache.Level3Teams.Any(t =>
-            string.Equals(MentorUtils.ToSnakeCase(t.Attribute.Name), toolName, StringComparison.Ordinal));
+        return !IsTeamTool(toolName, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1102,7 +1175,15 @@ internal sealed class MentorAgentUIMiddleware
         => call.PageAction ? [.. call.Recipe?.Roles ?? []] : null;
 
     private MethodDiscoveryInfo? Discovered(GateCall call)
-        => call.PageAction ? null : (_discoveryCache ??= _discovery.Discover()).Called(call.ToolName, call.Method);
+        => call.PageAction || IsMcpTool(call) ? null : (_discoveryCache ??= _discovery.Discover()).Called(call.ToolName, call.Method);
+
+    /// <summary>
+    /// BUG-295 — a tool of an MCP server on the coordinator is never one of the application's actions, whatever its name:
+    /// the governor and the code's roles and confirmation of an action of the same name are not its.
+    /// </summary>
+    private bool IsMcpTool(GateCall call)
+        => call.AgentKind == MentorAgentKind.Coordinator && call.Method is null
+           && McpServerOfTool is { } servers && servers.ContainsKey(call.ToolName);
 
     /// <summary>
     /// The page of a call, read the first time it is asked for, when the call reaches the gate, then kept: the scope that
@@ -1523,13 +1604,17 @@ internal sealed class MentorAgentUIMiddleware
     /// <summary>
     /// Retrieves the RequiredRoles from the cached discovery result for the specified tool: the called method's
     /// when it is known, else the first copy with that name (BUG-188). Internal so the coordinator offers its
-    /// model the actions the gate would let the user run, by the same rule (BUG-200).
+    /// model the actions the gate would let the user run, by the same rule (BUG-200). Story 760 — for a tool of an MCP
+    /// server, the roles its server's <c>Tools</c> gives it (<see cref="McpRolesOfTool"/>).
     /// </summary>
     internal string[] GetRequiredRoles(string toolName, MethodInfo? method)
     {
         _discoveryCache ??= _discovery.Discover();
 
-        if (_discoveryCache.Called(toolName, method) is not { } action) return []; // Tool not found -> no roles required
+        // Not an action: an MCP tool's own roles, if its server gives it any; anything else requires none. A server's tool
+        // never shares a name with an action (BUG-246), so the two lookups never disagree.
+        if (_discoveryCache.Called(toolName, method) is not { } action)
+            return McpRolesOfTool is { } mcp && mcp.TryGetValue(toolName, out var mcpRoles) ? mcpRoles : [];
 
         // Story 1546 — the roles the governor gave the action as the session was built, in place of the code's.
         return SessionRoles is { } governed && governed.TryGetValue(action.Method, out var roles) ? roles : action.RequiredRoles;
@@ -1545,10 +1630,7 @@ internal sealed class MentorAgentUIMiddleware
             return L.Get("action.routing");
 
         // L3 team tools — tool name is snake_case of the team name
-        _discoveryCache ??= _discovery.Discover();
-        if (_discoveryCache.Level3Teams.Any(t =>
-            string.Equals(MentorUtils.ToSnakeCase(t.Attribute.Name), toolName,
-                StringComparison.OrdinalIgnoreCase)))
+        if (IsTeamTool(toolName, StringComparison.OrdinalIgnoreCase))
             return L.Get("action.team.analyzing");
 
         // User-defined tools — use description from discovery, fall back to friendly name

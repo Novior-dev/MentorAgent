@@ -13,12 +13,14 @@ namespace Novior.MentorAgent.Server.Endpoints;
 ///                      "attachments": [ … ] }  a base64 image never fits in a query string.
 ///
 /// Response format: text/event-stream
+///   data: {"type":"answering","kind":"specialist","name":"OrderAgent"}
 ///   data: {"type":"chunk","text":"Hello","aiGenerated":true}
 ///   data: {"type":"cards","cards":[…]}
 ///   data: {"type":"navigation","url":"/orders"}
 ///   data: {"type":"confirmationRequired","actionId":"…","tool":"…","message":"…"}
+///   data: {"type":"messageCompleted"}
 ///   data: {"type":"completed","aiGenerated":true}
-///   data: {"type":"error","message":"..."}
+///   data: {"type":"error","message":"...","code":"assistant.off"}   (code only for a turn refused before the model)
 ///
 /// <para>
 /// Every frame beyond <c>chunk</c>/<c>completed</c>/<c>error</c> is <b>additive</b>: a client that
@@ -184,9 +186,26 @@ public static class MentorSseEndpoint
                 logger.LogWarning("[MentorAgent:SSE] Frame '{Type}' could not be queued.", type);
         }
 
+        // Whether a chunk was sent since the last message ended (BUG-266, below).
+        var messageOpen = 0;
+
         // EU AI Act, article 50 — the machine-readable marker of AI-generated text, on every frame of the reply.
         Action<string> onChunk = chunk =>
+        {
+            Interlocked.Exchange(ref messageOpen, 1);
             Emit("chunk", $",\"text\":{JsonSerializer.Serialize(chunk)},\"aiGenerated\":true");
+        };
+
+        // BUG-266 — the end of a message, which is not the end of the turn. A turn can hold more than one message: the
+        // explanation before an approval and the reply after it, or the reply the announced-action check doubted and
+        // the one its second request wrote. The widget shows them apart, because it reads the end of each segment;
+        // an SSE client was sent the chunks alone and joined them into one text, "…2 ordini.Sono stati consegnati…".
+        // Sent only after a chunk: a segment that wrote nothing — a run that only asked for an approval, a Stop
+        // raised twice — has no message to close.
+        Action onMessageCompleted = () =>
+        {
+            if (Interlocked.Exchange(ref messageOpen, 0) == 1) Emit("messageCompleted", "");
+        };
 
         // #14 L2 — generative cards.
         Action<IReadOnlyList<MentorCard>> onCards = cards =>
@@ -208,20 +227,34 @@ public static class MentorSseEndpoint
                  $",\"tool\":{JsonSerializer.Serialize(req.ToolName)}" +
                  $",\"message\":{JsonSerializer.Serialize(req.Message)}");
 
+        // Story 1850 — a turn refused before the model says why, as a code, beside the text: "assistant.off".
+        var turnContext = ctx.RequestServices.GetService<MentorTurnContext>();
         Action<string> onError = error =>
-            Emit("error", $",\"message\":{JsonSerializer.Serialize(error)}");
+            Emit("error", $",\"message\":{JsonSerializer.Serialize(error)}" +
+                          (turnContext?.RefusalCode is { } code ? $",\"code\":{JsonSerializer.Serialize(code)}" : ""));
+
+        // Story 1942 — who answers, before the text that comes from it; "team" only for a team member. A client that
+        // reads only the frames of before skips the type, and gets the same text.
+        Action<MentorAnswerer> onAnswering = answerer =>
+            Emit("answering",
+                 $",\"kind\":{JsonSerializer.Serialize(Hubs.MentorAnswererWire.Kind(answerer.Kind))}" +
+                 $",\"name\":{JsonSerializer.Serialize(answerer.Name)}" +
+                 (answerer.Team is { } team ? $",\"team\":{JsonSerializer.Serialize(team)}" : ""));
 
         state.OnStreamingChunk       += onChunk;
+        state.OnStreamingCompleted   += onMessageCompleted;
         state.OnError                += onError;
         state.OnCardsReady           += onCards;
         state.OnNavigationRequested  += onNavigate;
         state.OnConfirmationRequired += onConfirmation;
+        state.OnAgentAnswering       += onAnswering;
 
         try
         {
             var pump = PumpAsync(ctx, frames.Reader, logger, ct);
 
-            // The turn's own task decides when the turn is over — not OnStreamingCompleted.
+            // The turn's own task decides when the turn is over — not OnStreamingCompleted, which ends a message
+            // (the messageCompleted frame, BUG-266).
             //
             // OnStreamingCompleted marks the end of a streaming *segment*, and the blocking HITL
             // path raises it deliberately one line before the confirmation, so the user reads the
@@ -246,10 +279,12 @@ public static class MentorSseEndpoint
         finally
         {
             state.OnStreamingChunk       -= onChunk;
+            state.OnStreamingCompleted   -= onMessageCompleted;
             state.OnError                -= onError;
             state.OnCardsReady           -= onCards;
             state.OnNavigationRequested  -= onNavigate;
             state.OnConfirmationRequired -= onConfirmation;
+            state.OnAgentAnswering       -= onAnswering;
 
             frames.Writer.TryComplete();
         }

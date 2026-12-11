@@ -37,6 +37,7 @@ internal sealed class MentorStateService : IMentorStateService, IApprovalStore
     public event Action<string, bool>?                        OnMcpServerStatusChanged;
     public event Action<MentorHostedTools>?                   OnHostedToolsDeclared;
     public event Action<string, string>?                      OnTeamMemberSpeaking;
+    public event Action<MentorAnswerer>?                      OnAgentAnswering;
 
     // -- Notify (called by middleware on the AI thread) --------------------------
 
@@ -53,6 +54,7 @@ internal sealed class MentorStateService : IMentorStateService, IApprovalStore
     // locally; it exists for transports that have to tell a detached client what the server enabled.
     public void NotifyHostedToolsDeclared(MentorHostedTools tools)        => OnHostedToolsDeclared?.Invoke(tools);
     public void NotifyTeamMemberSpeaking(string team, string member)      => OnTeamMemberSpeaking?.Invoke(team, member);
+    public void NotifyAgentAnswering(MentorAnswerer answerer)             => OnAgentAnswering?.Invoke(answerer);
 
     public void NotifyActionFailed(string toolName, string error)
         => OnActionFailed?.Invoke($"{toolName}: {error}");

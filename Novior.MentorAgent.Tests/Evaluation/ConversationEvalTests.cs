@@ -391,6 +391,97 @@ public sealed class ConversationEvalTests
         report.Passed.Should().BeFalse();
     }
 
+    // ── A turn with more than one reply (BUG-267) ────────────────────────────────
+
+    /// <summary>A judge on a client of its own, that keeps the prompt it was given and scores 5.</summary>
+    private static FakeChatClient JudgeKeeping(List<string> prompts) => new FakeChatClient().Respond((messages, _) =>
+    {
+        prompts.Add(string.Join("\n", messages.Select(m => m.Text)));
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, "5"));
+    });
+
+    [Fact]
+    public async Task The_announced_action_check_s_second_reply_is_read_as_a_message_of_its_own_by_the_report_and_the_judge()
+    {
+        // The widget shows the check's two replies as two messages, and so do A2A (BUG-265) and SSE (BUG-266). The
+        // evaluator joined them with nothing between: "…2 ordini.Gli ordini consegnati…", and the judge scored that.
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.CheckAnnouncedActions = true;
+            o.ClassifierChatClient = new FakeChatClient().Say("CLAIMED");
+        });
+        host.Chat!.CallTool("count_open_orders").Say("Sono stati consegnati 2 ordini.")
+            .Say("Gli ordini consegnati sono 2; nessuna azione è stata fatta.");
+        var judged = new List<string>();
+
+        var report = await RunAsync(host, new MentorEvalOptions { Judge = true, JudgeClient = JudgeKeeping(judged) },
+            Conversation("delivered",
+                new EvalTurn("quanti ordini sono stati consegnati?")
+                {
+                    ExpectTools = ["count_open_orders"], Expectation = "the number of delivered orders",
+                }));
+
+        const string both = "Sono stati consegnati 2 ordini.\n\nGli ordini consegnati sono 2; nessuna azione è stata fatta.";
+        var turn = report.Results.Single();
+        turn.Output.Should().Be(both);
+        judged.Should().ContainSingle().Which.Should().Contain("ASSISTANT OUTPUT: " + both);
+
+        // What the replies do not change: the tools, the first token, the score, the verdict.
+        turn.ToolsCalled.Should().Equal("count_open_orders");
+        turn.TimeToFirstToken.Should().NotBeNull();
+        turn.QualityScore.Should().Be(1.0);
+        turn.Passed.Should().BeTrue(turn.Notes);
+    }
+
+    [Fact]
+    public async Task The_explanation_before_a_blocking_approval_and_the_reply_after_it_are_separated_by_a_blank_line()
+    {
+        // The blocking path ends the explanation before the banner, so it is read first; the reply comes after the
+        // verdict, in the same turn.
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.HitlMode = MentorHitlMode.Blocking;
+        });
+        host.Chat!.Respond((_, _) => new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [
+                new TextContent("I'll refund order 1001 once you approve."),
+                new FunctionCallContent(Guid.NewGuid().ToString("N"), "issue_refund",
+                    new Dictionary<string, object?> { ["orderId"] = 1001 }),
+            ])))
+            .Say("Refund issued.");
+
+        var report = await RunAsync(host, new MentorEvalOptions { ApproveConfirmations = true },
+            Conversation("refund", new EvalTurn("Refund order 1001") { ExpectTools = ["issue_refund"] }));
+
+        var turn = report.Results.Single();
+        turn.Output.Should().Be("I'll refund order 1001 once you approve.\n\nRefund issued.");
+        turn.Notes.Should().Be("confirmation asked: issue_refund — approved");
+        turn.Passed.Should().BeTrue(turn.Notes);
+    }
+
+    [Fact]
+    public async Task A_confirmation_asked_before_any_text_adds_no_blank_line_and_the_next_turn_starts_without_one()
+    {
+        // The blocking path ends the reply before the banner even when the model wrote nothing yet: a reply with no text
+        // is no message, so nothing separates it. And what one turn left open is not carried into the next.
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.HitlMode = MentorHitlMode.Blocking;
+        });
+        host.Chat!.CallTool("issue_refund", new { orderId = 1001 }).Say("Refund issued.").Say("You're welcome.");
+
+        var report = await RunAsync(host, new MentorEvalOptions { ApproveConfirmations = true },
+            Conversation("refund",
+                new EvalTurn("Refund order 1001") { ExpectTools = ["issue_refund"] },
+                new EvalTurn("Thanks")));
+
+        report.Results.Select(r => r.Output).Should().Equal("Refund issued.", "You're welcome.");
+        report.Passed.Should().BeTrue(report.FailureReason);
+    }
+
     // ── What it refuses ──────────────────────────────────────────────────────────
 
     [Fact]

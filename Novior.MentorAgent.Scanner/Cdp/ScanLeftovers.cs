@@ -50,7 +50,10 @@ internal static class ScanLeftovers
     internal static (int Closed, int Deleted) CleanUp(string root) => CleanUp(root, Process.GetProcessById);
 
     /// <summary>As <see cref="CleanUp(string)"/>, with <paramref name="byId"/> to find a process by its id: for the tests.</summary>
-    internal static (int Closed, int Deleted) CleanUp(string root, Func<int, Process> byId)
+    internal static (int Closed, int Deleted) CleanUp(string root, Func<int, Process> byId) => CleanUp(root, byId, IsOurs);
+
+    /// <summary>As <see cref="CleanUp(string, Func{int, Process})"/>, with <paramref name="ours"/> in place of <see cref="IsOurs"/>.</summary>
+    internal static (int Closed, int Deleted) CleanUp(string root, Func<int, Process> byId, Func<string, bool> ours)
     {
         int closed = 0, deleted = 0;
         string[] profiles;
@@ -65,10 +68,20 @@ internal static class ScanLeftovers
 
         foreach (var profile in profiles)
         {
+            // BUG-289: in a temporary folder shared by the users of the machine, a profile another user made, with a note
+            // naming a process of this user's, would have it closed. Only this user's profiles are read.
+            if (!ours(profile)) continue;
             if (Read(profile) is { } note)
             {
-                if (StateOf(note[0], note[1], byId) != State.Gone) continue;   // its application still runs, or it is not ours
-                if (Close(note[2], note[3], byId)) closed++;
+                var application = StateOf(note[0], note[1], byId);
+                if (application == State.Unknown) continue;   // not ours, or it cannot be read
+                if (application == State.Running)
+                {
+                    // BUG-284: a profile whose files were still held when its scan ended stays as long as its application
+                    // runs: it goes once its browser is gone. A browser that runs is a scan of that application in progress.
+                    if (StateOf(note[2], note[3], byId) != State.Gone) continue;
+                }
+                else if (Close(note[2], note[3], byId)) closed++;
             }
             else if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(profile) < Grace)
             {
@@ -77,6 +90,26 @@ internal static class ScanLeftovers
             if (Delete(profile)) deleted++;
         }
         return (closed, deleted);
+    }
+
+    private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    /// <summary>
+    /// BUG-289 — whether a profile is this user's: on Windows the temporary folder is the user's own; on Linux and macOS
+    /// a profile is made readable by its user only (<see cref="CreateProfile"/>), so one this user can open with those
+    /// permissions is theirs, and any other is not read. A folder whose permissions cannot be read is not ours either.
+    /// </summary>
+    internal static bool IsOurs(string profile)
+    {
+        if (OperatingSystem.IsWindows()) return true;
+        try
+        {
+            return File.GetUnixFileMode(profile) == Private;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static long[]? Read(string profile)

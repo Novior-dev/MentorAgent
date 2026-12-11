@@ -225,6 +225,165 @@ public sealed class SseFrameParityTests
             .RootElement.GetProperty("actionId").GetString()!;
     }
 
+    // ── One message, then another: messageCompleted (BUG-266) ───────────────────
+
+    /// <summary>The frames as a client parses them: the type, and the text of a chunk.</summary>
+    private static List<(string Type, string? Text)> FramesOf(string body) => body
+        .Split('\n')
+        .Where(l => l.StartsWith("data: "))
+        .Select(l => System.Text.Json.JsonDocument.Parse(l["data: ".Length..]).RootElement)
+        .Select(e => (e.GetProperty("type").GetString()!, e.TryGetProperty("text", out var t) ? t.GetString() : null))
+        .ToList();
+
+    /// <summary>The order of the frames, with a run of chunks written once: "chunk,messageCompleted,completed".</summary>
+    // Story 1942: `answering` says who answers, once in the turn and before its first text.
+    private static string ShapeOf(string body) => string.Join(",", FramesOf(body)
+        .Select(f => f.Type)
+        .Aggregate(new List<string>(), (shape, type) =>
+        {
+            if (shape.Count == 0 || shape[^1] != type) shape.Add(type);
+            return shape;
+        }));
+
+    /// <summary>The messages a client builds: the chunks up to each messageCompleted, joined.</summary>
+    private static List<string> MessagesOf(string body)
+    {
+        var messages = new List<string>();
+        var current = new System.Text.StringBuilder();
+        foreach (var (type, text) in FramesOf(body))
+        {
+            if (type == "chunk") current.Append(text);
+            else if (type == "messageCompleted") { messages.Add(current.ToString()); current.Clear(); }
+        }
+        current.Length.Should().Be(0, "every chunk belongs to a message that messageCompleted closed");
+        return messages;
+    }
+
+    /// <summary>Streams a turn, approves its confirmation over HTTP, and returns everything up to completed.</summary>
+    private static async Task<string> StreamApprovingAsync(ServerAppFactory app, string message)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var received = new System.Text.StringBuilder();
+        try
+        {
+            using var response = await app.Client.GetAsync(
+                "/mentor/chat?message=" + Uri.EscapeDataString(message), HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            await using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+            var buffer = new byte[4096];
+            var approved = false;
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer, cts.Token);
+                if (read == 0) break;
+                received.Append(System.Text.Encoding.UTF8.GetString(buffer, 0, read));
+
+                var text = received.ToString();
+                if (!approved && text.Contains("\"type\":\"confirmationRequired\"") && text.EndsWith("\n\n"))
+                {
+                    var verdict = await app.Client.PostAsync(
+                        $"/mentor/approve?actionId={ActionIdOf(text)}&approved=true", content: null, cts.Token);
+                    verdict.IsSuccessStatusCode.Should().BeTrue();
+                    approved = true;
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* deadline — assert on what arrived */ }
+
+        return received.ToString();
+    }
+
+    [Fact]
+    public async Task The_second_request_of_the_announced_action_check_arrives_as_a_message_of_its_own()
+    {
+        // Found live on the 1.5.0 candidate over A2A (BUG-265), and the same over SSE: the reply after the read was taken
+        // for a reported action, the check sent its second request, and the client was sent the chunks of both replies
+        // with nothing between them — "…2 ordini.Gli ordini consegnati…". The widget shows two messages.
+        await using var app = await ServerAppFactory.CreateAsync(configure: o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.CheckAnnouncedActions = true;
+            o.ClassifierChatClient = new Novior.MentorAgent.Tests.Fakes.FakeChatClient().Say("CLAIMED");
+        });
+        app.Chat.CallTool("count_open_orders").Say("Sono stati consegnati 2 ordini.")
+                .Say("Gli ordini consegnati sono 2; nessuna azione è stata fatta.");
+
+        var body = await StreamAsync(app, "quanti ordini sono stati consegnati?");
+
+        app.Logs.Records.Should().Contain(r => r.Message.Contains("Announced-action check: CLAIMED after 1 call(s)"));
+        ShapeOf(body).Should().Be("answering,chunk,messageCompleted,chunk,messageCompleted,completed");
+        MessagesOf(body).Should().Equal(
+            "Sono stati consegnati 2 ordini.", "Gli ordini consegnati sono 2; nessuna azione è stata fatta.");
+    }
+
+    [Fact]
+    public async Task The_explanation_before_an_approval_and_the_reply_after_it_are_two_messages()
+    {
+        // The blocking path ends the segment on purpose before the banner, so the explanation is read first; after the
+        // verdict the same stream carries the reply. Joined, the client read "…once you approve.Refund issued."
+        await using var app = await ServerAppFactory.CreateAsync(configure: o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.CheckAnnouncedActions = false;
+        });
+        app.Chat.Respond((_, _) => new Microsoft.Extensions.AI.ChatResponse(new Microsoft.Extensions.AI.ChatMessage(
+                Microsoft.Extensions.AI.ChatRole.Assistant,
+                [
+                    new Microsoft.Extensions.AI.TextContent("I'll refund order 7 once you approve."),
+                    new Microsoft.Extensions.AI.FunctionCallContent(Guid.NewGuid().ToString("N"), "issue_refund",
+                        new Dictionary<string, object?> { ["orderId"] = 7 }),
+                ])))
+            .Say("Refund issued.");
+
+        var body = await StreamApprovingAsync(app, "refund order 7");
+
+        ShapeOf(body).Should().Be("answering,chunk,messageCompleted,confirmationRequired,chunk,messageCompleted,completed");
+        // BUG-269: the reply opened with the paragraph break BUG-062 puts after a tool call, "\n\nRefund issued.", though
+        // the gate had already closed the message before it.
+        MessagesOf(body).Should().Equal("I'll refund order 7 once you approve.", "Refund issued.");
+    }
+
+    [Fact]
+    public async Task A_native_approval_round_with_no_text_before_it_opens_no_empty_message()
+    {
+        // In Native mode the first run only asks for the approval and writes nothing: its end has no message to close.
+        // The reply after the answer is one message.
+        await using var app = await ServerAppFactory.CreateAsync(configure: o =>
+        {
+            o.MemoryAutoCapture = false;
+            o.CheckAnnouncedActions = false;
+            o.HitlMode = Novior.MentorAgent.Options.MentorHitlMode.Native;
+        });
+        app.Chat.CallTool("issue_refund", new { orderId = 7 }).Say("Refund issued.");
+
+        var body = await StreamApprovingAsync(app, "refund order 7");
+
+        ShapeOf(body).Should().Be("confirmationRequired,answering,chunk,messageCompleted,completed");
+        MessagesOf(body).Should().Equal("Refund issued.");
+    }
+
+    [Fact]
+    public async Task An_ordinary_turn_is_one_message_closed_before_completed()
+    {
+        await using var app = await ServerAppFactory.CreateAsync();
+        app.Chat.Say("Hello from the server");
+
+        var body = await StreamAsync(app, "hi");
+
+        ShapeOf(body).Should().Be("answering,chunk,messageCompleted,completed");
+        MessagesOf(body).Should().Equal("Hello from the server");
+    }
+
+    [Fact]
+    public async Task A_turn_refused_before_the_model_sends_no_message_end()
+    {
+        // As StreamingCompleted on the hub: a turn refused up front wrote no message, so there is none to close.
+        await using var app = await ServerAppFactory.CreateAsync(configure: o => o.MaxMessageLength = 10);
+
+        var body = await StreamAsync(app, "this message is longer than ten characters");
+
+        ShapeOf(body).Should().Be("error,completed");
+    }
+
     // ── The frames that were already right stay right ────────────────────────────
 
     [Fact]

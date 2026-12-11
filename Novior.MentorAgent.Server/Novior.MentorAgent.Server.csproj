@@ -47,7 +47,7 @@
          reference: the endpoints only call the A2A SDK's own AddA2AAgent / MapA2A / MapWellKnownAgentCard,
          and the Agent Framework hosting packages would add nothing but preview dependencies. -->
     <PackageReference Include="A2A.AspNetCore" Version="1.0.0-preview4" />
-    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.3.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
   </ItemGroup>
 
 </Project>

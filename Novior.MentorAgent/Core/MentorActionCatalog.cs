@@ -85,6 +85,39 @@ internal sealed class MentorActionCatalog(
     }
 
     /// <summary>
+    /// Story 760 slice C — the tools of the consumed MCP servers, server by server in the order of
+    /// <see cref="MentorOptions.McpServers"/>, each as the last connection to it found them (<see cref="Mcp.McpToolInventory"/>).
+    /// The confirmation as the gate decides a call, by the tool's name ignoring case
+    /// (<see cref="MentorConfirmationBuilder.RegisterApprovalRequired"/>), with the predicate read now, as for an action.
+    /// </summary>
+    public IReadOnlyList<MentorMcpToolInfo> GetMcpTools()
+    {
+        if (services.GetService<Mcp.McpToolInventory>() is not { } inventory || _options.McpServers is not { Length: > 0 } servers)
+            return [];
+
+        var listed = servers
+            .Where(s => s is not null)
+            .Select(s => s.Name)
+            .Distinct(StringComparer.Ordinal)
+            .SelectMany(server => inventory.Of(server).Select(tool => (Server: server, Tool: tool)))
+            .ToList();
+        var confirmed = listed.Where(t => t.Tool.Confirmed).Select(t => t.Tool.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return [.. listed.Select(t =>
+        {
+            var declared = confirmed.Contains(t.Tool.Name) || _options.RequiresApproval?.Invoke(t.Tool.Name) == true;
+            return new MentorMcpToolInfo
+            {
+                Server               = t.Server,
+                Name                 = t.Tool.Name,
+                RequiredRoles        = [.. t.Tool.RequiredRoles],
+                RequiresConfirmation = _options.RequireConfirmation && declared,
+                ReadOnly             = !declared && t.Tool.ReadOnly == true,
+            };
+        })];
+    }
+
+    /// <summary>
     /// Story 1285 — the one public trace of where the actions come from: one registration per origin and class, in the
     /// order discovery finds their first action, with every action it gives — the coordinator's, a specialist's or a team
     /// member's, those shipped off included. A method found twice (a skill's, a member's toolbox) is listed once.

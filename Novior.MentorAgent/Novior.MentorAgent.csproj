@@ -22,7 +22,8 @@
 
 
   <ItemGroup>
-    <None Include="README.md" Pack="true" PackagePath="\" />
+    <!-- nuget.org shows NUGET.md, a short page with absolute links; the long reference, README.md, stays on GitHub. -->
+    <None Include="NUGET.md" Pack="true" PackagePath="README.md" />
     <None Include="..\LICENSE" Pack="true" PackagePath="\" />
     <None Include="..\NOTICE" Pack="true" PackagePath="\" />
     <None Include="IconMA.png" Pack="true" PackagePath="IconMA.png" />
@@ -59,14 +60,14 @@
     <PackageReference Include="A2A" Version="1.0.0-preview4" />
     <PackageReference Include="Microsoft.Agents.AI" Version="1.28.0" />
     <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.28.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="10.0.3" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.3" />
-    <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="10.0.16" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.1" />
     <!-- Story 159: MentorVectorStoreRagSource reads any collection of Microsoft.Extensions.VectorData. Agent Framework
          brings this package already (Microsoft.Agents.AI 1.28.0); referenced here at the same version so that the
          public API does not hang on a transitive dependency. -->
     <PackageReference Include="Microsoft.Extensions.VectorData.Abstractions" Version="10.10.0" />
-    <PackageReference Include="ModelContextProtocol" Version="2.3.0" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
     <!-- Story 141: Azure.AI.OpenAI, Azure.Identity and Microsoft.Extensions.AI.OpenAI are no longer
          dependencies — the library never used them; the host picks its provider package and version.
          They used to bring this one in: ProviderStatus reads the HTTP status of the provider SDKs'

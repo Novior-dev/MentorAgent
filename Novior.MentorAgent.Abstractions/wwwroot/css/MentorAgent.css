@@ -1690,8 +1690,10 @@
     transition: border-color .2s, box-shadow .2s;
 }
 
+    /* BUG-280 (WCAG 1.4.11): the field's only mark of the focus, 3:1 or more on the field and on the panel in every
+       theme. --bm-border-accent, the accent at 30%, was 1.5:1. */
     .bm-input-wrap:focus-within {
-        border-color: var(--bm-border-accent);
+        border-color: var(--bm-accent-bright);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--bm-accent) 10%, transparent);
     }
 
@@ -1770,6 +1772,14 @@
     font-size: 10.5px;
     color: var(--bm-text-muted);
     padding: 0 2px;
+}
+
+/* BUG-279: on a touch screen Enter goes to a new line and the button sends, so neither hint is true. ChatInput leaves the
+   hints out once the script says so; this covers the first render, before it does. */
+@media (hover: none) and (pointer: coarse) {
+    .bm-input-hint {
+        display: none;
+    }
 }
 
 /* ── Image attachments (roadmap #13) ───────────────────────────────────────── */
@@ -2203,13 +2213,22 @@
 
     /* BUG-253 (WCAG 1.4.10): the whole width and height of a narrow screen, whatever the position, whose
        rules set its edges with !important, and without the cap of its height; and the launcher hidden while the
-       panel is open, so that it does not cover it: the panel's header closes it. */
+       panel is open, so that it does not cover it: the panel's header closes it.
+       BUG-283: as tall as the visual viewport, from its top. A phone's keyboard shrinks only that one, and a panel
+       as tall as the layout viewport was scrolled until its header left the screen. MentorAgent.followKeyboard sets
+       the two variables when the panel opens, on <html>, where they win over the values below: the whole
+       screen, as before, until it does or in a browser without visualViewport. */
+    :root {
+        --bm-vv-top: 0px;
+        --bm-vv-height: 100%;
+    }
+
     .bm-root .bm-panel {
         position: fixed;
-        inset: 0 !important;
+        inset: var(--bm-vv-top, 0px) 0 auto 0 !important;
         width: 100% !important;
         max-width: 100vw;
-        height: 100%;
+        height: var(--bm-vv-height, 100%);
         max-height: none;
         border-radius: 0;
         border: none;

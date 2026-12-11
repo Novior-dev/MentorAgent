@@ -56,8 +56,13 @@ public sealed class RecipeGateTests
         }
     }
 
+    /// <param name="shared">
+    /// A registry several hosts share, as the sessions of one application do (BUG-287); the recipe is added to it once,
+    /// by the test, since adding it again starts its version over.
+    /// </param>
     private static (MentorHostFixture Host, FakeRunner Runner, RecordingActionObserver Observer) Host(
-        MentorRecipe recipe, Action<MentorOptions>? configure = null, string page = "orders/new")
+        MentorRecipe recipe, Action<MentorOptions>? configure = null, string page = "orders/new",
+        MentorRecipeRegistry? shared = null)
     {
         var runner = new FakeRunner();
         var observer = new RecordingActionObserver();
@@ -67,10 +72,11 @@ public sealed class RecipeGateTests
             configure?.Invoke(o);
         }, s =>
         {
+            if (shared is not null) s.AddSingleton(shared);
             s.AddScoped<IMentorRecipeRunner>(_ => runner);
             s.AddMentorActionObserver(observer);
         });
-        host.Get<MentorRecipeRegistry>().Add(recipe);
+        if (shared is null) host.Get<MentorRecipeRegistry>().Add(recipe);
         host.Navigation.StartAt(page);
         return (host, runner, observer);
     }
@@ -114,12 +120,13 @@ public sealed class RecipeGateTests
         (await host.RunTurnAsync("order 3 for Anna, express")).Should().BeNull();
         await FlushAsync(host);
 
+        // BUG-286 — each step carries the page the route was checked on.
         runner.Runs.Should().ContainSingle().Which.Should().Equal(
-            new MentorRecipeStepCall("set", "#customer", "Anna"),
-            new MentorRecipeStepCall("set", "#quantity", "3"),
-            new MentorRecipeStepCall("choose", "#country", "Italy"),
-            new MentorRecipeStepCall("check", "#express", "true"),
-            new MentorRecipeStepCall("click", "#save", null));
+            new MentorRecipeStepCall("set", "#customer", "Anna", Page: "/orders/new"),
+            new MentorRecipeStepCall("set", "#quantity", "3", Page: "/orders/new"),
+            new MentorRecipeStepCall("choose", "#country", "Italy", Page: "/orders/new"),
+            new MentorRecipeStepCall("check", "#express", "true", Page: "/orders/new"),
+            new MentorRecipeStepCall("click", "#save", null, Page: "/orders/new"));
         observer.Steps("create_order").Should().Equal(["Allowed/allowed", "Executed/completed"]);
         observer.Seen.Should().OnlyContain(d => d.ToolName != "create_order" || d.Kind == MentorActionKind.UI);
     }
@@ -254,7 +261,7 @@ public sealed class RecipeGateTests
 
     [Fact]
     [Trait("Rule", "recipe.element-missing")]
-    public async Task A_recipe_whose_element_is_gone_is_not_done_turns_off_and_the_observers_hear_it()
+    public async Task A_recipe_whose_element_is_gone_is_not_done_turns_off_in_its_session_and_the_observers_hear_it()
     {
         var (host, runner, observer) = Host(CreateOrder());
         await using var _host = host;
@@ -266,12 +273,121 @@ public sealed class RecipeGateTests
 
         observer.Steps("create_order").Should().Equal(["Allowed/allowed", "Failed/element-missing"]);
         observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be("step 3: missing");
-        ToolResult(host).Should().Contain("could not be done").And.Contain("step 3");
-        host.Get<MentorRecipeRegistry>().IsOff("create_order").Should().BeTrue();
-        host.Logs.HasWarning("recipe.element-missing").Should().BeTrue();
+        ToolResult(host).Should().Contain("could not be done").And.Contain("step 3").And.Contain("now off");
+        host.Get<MentorRecipeRegistry>().IsOff("create_order").Should().BeFalse("one browser does not turn it off for everyone");
+        host.Logs.HasWarning("is now off in this session").Should().BeTrue();
 
         (await host.RunTurnAsync("hello")).Should().BeNull();
-        host.Chat.LastCall!.ToolNames.Should().NotContain("create_order", "a recipe that could not be done is not offered again");
+        host.Chat.LastCall!.ToolNames.Should().NotContain("create_order", "a recipe that could not be done is not offered again here");
+    }
+
+    // ── BUG-287: who turns a recipe off ─────────────────────────────────────────────
+
+    [Fact]
+    [Trait("Rule", "recipe.element-missing")]
+    public async Task A_recipe_one_session_found_broken_is_still_offered_to_another()
+    {
+        var registry = new MentorRecipeRegistry();
+        registry.Add(CreateOrder());
+        var (broken, runner, _) = Host(CreateOrder(), shared: registry);
+        await using var _broken = broken;
+        runner.Answer = new(false, 2, "missing");
+        broken.Chat!.CallTool("create_order", Order).Say("It did not work.");
+        (await broken.RunTurnAsync("order 3 for Anna")).Should().BeNull();
+
+        var (other, _, _) = Host(CreateOrder(), shared: registry);
+        await using var _other = other;
+        other.Chat!.Say("Hello.");
+        (await other.RunTurnAsync("hello")).Should().BeNull();
+
+        other.Chat.LastCall!.ToolNames.Should().Contain("create_order", "what one browser reported does not decide for the others");
+    }
+
+    [Theory]
+    [Trait("Rule", "recipe.element-missing")]
+    [InlineData("no-row")]
+    [InlineData("no-option")]
+    [InlineData("hidden")]
+    [InlineData("disabled")]
+    [InlineData("excluded")]
+    [InlineData("sensitive")]
+    [InlineData("not-sorted")]
+    [InlineData("error")]
+    public async Task A_run_not_done_for_a_reason_of_the_values_or_of_the_page_leaves_the_recipe_on(string reason)
+    {
+        var (host, runner, observer) = Host(CreateOrder());
+        await using var _host = host;
+        runner.Answer = new(false, 0, reason);
+        host.Chat!.CallTool("create_order", Order).Say("It did not work.").Say("Hello.");
+
+        (await host.RunTurnAsync("order 3 for Anna")).Should().BeNull();
+        await FlushAsync(host);
+
+        observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be($"step 1: {reason}");
+        ToolResult(host).Should().Contain("could not be done").And.Contain("still on");
+        host.Get<MentorRecipeRegistry>().IsOff("create_order").Should().BeFalse();
+        (await host.RunTurnAsync("hello")).Should().BeNull();
+        host.Chat.LastCall!.ToolNames.Should().Contain("create_order", "the recipe works: the value, the page or the user stopped it");
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.element-missing")]
+    public async Task Three_signed_in_users_who_find_a_recipe_broken_turn_it_off_for_everyone()
+    {
+        var registry = new MentorRecipeRegistry();
+        registry.Add(CreateOrder());
+
+        foreach (var (user, offAfter) in new[] { ("ada", false), ("ada", false), ("bob", false), ("cy", true) })
+        {
+            var (host, runner, _) = Host(CreateOrder(), shared: registry);
+            await using var _host = host;
+            host.Auth.SignIn(user);
+            runner.Answer = new(false, 2, "missing");
+            host.Chat!.CallTool("create_order", Order).Say("It did not work.");
+            (await host.RunTurnAsync("order 3 for Anna")).Should().BeNull();
+
+            registry.IsOff("create_order").Should().Be(offAfter, "after {0}: one user counts once, and three turn it off", user);
+        }
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.element-missing")]
+    public async Task Sessions_without_a_signed_in_user_never_turn_a_recipe_off_for_everyone()
+    {
+        var registry = new MentorRecipeRegistry();
+        registry.Add(CreateOrder());
+
+        for (var i = 0; i < MentorRecipeRegistry.UsersToTurnOff + 1; i++)
+        {
+            var (host, runner, _) = Host(CreateOrder(), shared: registry);
+            await using var _host = host;
+            runner.Answer = new(false, 2, "missing");
+            host.Chat!.CallTool("create_order", Order).Say("It did not work.");
+            (await host.RunTurnAsync("order 3 for Anna")).Should().BeNull();
+        }
+
+        registry.IsOff("create_order").Should().BeFalse("anyone can open as many anonymous sessions as they like");
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.hub")]
+    public async Task A_browser_on_another_page_runs_nothing_and_the_recipe_stays_on()
+    {
+        // BUG-286 — a client of the hub answers wrong-page when it no longer shows the page the recipe was offered on.
+        var (host, runner, observer) = Host(CreateOrder());
+        await using var _host = host;
+        runner.Answer = new(false, 0, MentorRecipeRegistry.WrongPage);
+        host.Chat!.CallTool("create_order", Order).Say("You are on another page.").Say("Hello.");
+
+        (await host.RunTurnAsync("order 3 for Anna")).Should().BeNull();
+        await FlushAsync(host);
+
+        observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be("step 1: wrong-page");
+        ToolResult(host).Should().Contain("was not run").And.Contain("no longer on the page");
+        host.Get<MentorRecipeRegistry>().IsOff("create_order").Should().BeFalse("the recipe works: the browser left its page");
+        host.Logs.HasWarning("recipe.wrong-page").Should().BeTrue();
+        (await host.RunTurnAsync("hello")).Should().BeNull();
+        host.Chat.LastCall!.ToolNames.Should().Contain("create_order");
     }
 
     [Fact]

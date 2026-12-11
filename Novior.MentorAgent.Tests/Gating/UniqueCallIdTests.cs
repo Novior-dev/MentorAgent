@@ -104,6 +104,24 @@ public sealed class UniqueCallIdTests
     }
 
     [Fact]
+    public async Task Calls_a_provider_gives_no_id_are_renamed_without_a_warning()
+    {
+        // 749 — Google's Gemini gives its function calls no id: every call after the first is renamed, which is how that
+        // provider works, not a model that repeated an id, so there is nothing to warn about.
+        await using var host = MentorHostFixture.Create(o => o.MemoryAutoCapture = false);
+        var chat = host.Chat!;
+        chat.Respond((messages, _) => Answered(messages) ? Text(chat, "sunny") : Calls(chat, Weather(""), Weather("")));
+
+        (await host.RunTurnAsync("weather in Rome?")).Should().BeNull();
+
+        var followUp = chat.Calls[^1];
+        CallIds(followUp).Should().Equal("", "_2");
+        ResultIds(followUp).Should().Equal("", "_2");
+        host.Logs.Records.Should().NotContain(r => r.Level == LogLevel.Warning && r.Message.Contains("same id"));
+        host.Logs.Records.Should().Contain(r => r.Message.Contains("gave a call no id"));
+    }
+
+    [Fact]
     public async Task An_id_the_conversation_already_holds_is_taken_by_the_next_free_suffix()
     {
         // Turn 1 uses w_2 and h; turn 2 repeats h, and gives w three times: w stays, then w_3 and w_4.

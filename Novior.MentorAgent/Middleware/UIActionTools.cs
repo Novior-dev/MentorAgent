@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Security.Claims;
 using Microsoft.Extensions.AI;
 using Microsoft.AspNetCore.Components;
 using Novior.MentorAgent.Core;
@@ -37,10 +38,13 @@ internal sealed class UIActionTools
     private readonly IMentorRecipeRunner? _runner;
     private readonly NavigationManager? _navigation;
     private readonly Func<IReadOnlyList<MentorRecipe>>? _sessionRecipes;
+    private readonly MentorRecipeSessionOff _sessionOff;
+    private readonly Func<CancellationToken, ValueTask<ClaimsPrincipal?>>? _readUser;
 
     internal UIActionTools(IMentorPageContext page, IMentorStateService state, ILogger logger,
         MentorRecipeRegistry? recipes = null, IMentorRecipeRunner? runner = null, NavigationManager? navigation = null,
-        Func<IReadOnlyList<MentorRecipe>>? sessionRecipes = null)
+        Func<IReadOnlyList<MentorRecipe>>? sessionRecipes = null, MentorRecipeSessionOff? sessionOff = null,
+        Func<CancellationToken, ValueTask<ClaimsPrincipal?>>? readUser = null)
     {
         _page = page;
         _state = state;
@@ -49,6 +53,8 @@ internal sealed class UIActionTools
         _runner = runner;
         _navigation = navigation;
         _sessionRecipes = sessionRecipes;
+        _sessionOff = sessionOff ?? new MentorRecipeSessionOff();
+        _readUser = readUser;
     }
 
     /// <summary>Story 1639 — the recipes the session's <see cref="IMentorRecipeSource"/>s gave when it began.</summary>
@@ -73,7 +79,9 @@ internal sealed class UIActionTools
     }
 
     /// <summary>The recipes of the page shown, on, when there is somewhere to run them.</summary>
-    private IReadOnlyList<MentorRecipe> Recipes() => _recipes is null || _runner is null ? [] : _recipes.For(Path(), SessionRecipes());
+    private IReadOnlyList<MentorRecipe> Recipes() => _recipes is null || _runner is null
+        ? []
+        : [.. _recipes.For(Path(), SessionRecipes()).Where(r => !_sessionOff.IsOff(r))];
 
     /// <summary>
     /// The actions of the page now shown, as functions. An action whose name one of <paramref name="others"/> already
@@ -184,6 +192,37 @@ internal sealed class UIActionTools
     internal static MentorRecipe? RecipeOf(AITool? tool) => tool?.GetService(typeof(MentorRecipe)) as MentorRecipe;
 
     /// <summary>
+    /// BUG-275 — Path B's <c>invoke_ui_action</c> dispatcher, marked, so that the gate tells it from an application's
+    /// method of the same name (BUG-246).
+    /// </summary>
+    internal static AIFunction AsDispatcher(AIFunction dispatcher) => new DispatcherFunction(dispatcher);
+
+    /// <summary>
+    /// BUG-275 — the UI action that a call of Path B's dispatcher names, when the page shown has it; null for any other
+    /// call. The gate decides that action, as on Path A: up to 1.5.0 it decided only <c>invoke_ui_action</c>, a tool of
+    /// the library, and the action policies were never asked about the action it ran.
+    /// </summary>
+    internal static UIActionRegistration? DispatchedAction(AITool tool, AIFunctionArguments? arguments, IMentorPageContext? page)
+    {
+        if (page is null || arguments is null) return null;
+        if (tool is not DispatcherFunction && tool.GetService(typeof(DispatcherFunction)) is null) return null;
+        if (!arguments.TryGetValue("actionName", out var value)) return null;
+        var name = value switch
+        {
+            string s => s,
+            JsonElement { ValueKind: JsonValueKind.String } e => e.GetString(),
+            _ => null,
+        };
+        return name is not null && page.UIActions.TryGetValue(name, out var reg) ? reg : null;
+    }
+
+    /// <summary>The text of a UI action as the model and the confirmation read it, on both paths.</summary>
+    internal static string DescriptionOf(UIActionRegistration reg)
+        => string.IsNullOrWhiteSpace(reg.ParameterHint) ? reg.Description : $"{reg.Description} (parameter: {reg.ParameterHint})";
+
+    private sealed class DispatcherFunction(AIFunction dispatcher) : DelegatingAIFunction(dispatcher);
+
+    /// <summary>
     /// Runs a recipe in the user's browser (story 1638, <c>recipe.run</c>). The recipe is looked up when it runs, as a UI
     /// action is: one turned off since it was offered, or one of a page the user left, does not run. A step that cannot
     /// be done turns the recipe off and throws <see cref="MentorRecipeNotDoneException"/>, which the gate decides as
@@ -191,16 +230,18 @@ internal sealed class UIActionTools
     /// </summary>
     private async ValueTask<object?> RunRecipeAsync(MentorRecipe offered, AIFunctionArguments arguments, CancellationToken ct)
     {
-        if (_recipes is null || !_recipes.IsOn(offered, SessionRecipes()) || _runner is null)
+        if (_recipes is null || !_recipes.IsOn(offered, SessionRecipes()) || _sessionOff.IsOff(offered) || _runner is null)
             return MentorUtils.ToolError($"The recipe '{offered.Name}' is off.");
         var recipe = offered;
-        if (MentorPageRoutes.Match(Path(), [recipe.Route]) is null)
+        var page = Path();
+        if (MentorPageRoutes.Match(page, [recipe.Route]) is null)
             return MentorUtils.ToolError($"The page that offers '{recipe.Name}' is no longer open.");
 
         IReadOnlyList<MentorRecipeStepCall> steps;
         try
         {
-            steps = MentorRecipeRegistry.Steps(recipe, arguments);
+            // BUG-286 — the page checked here travels with the steps: a client of the hub on another page runs nothing.
+            steps = [.. MentorRecipeRegistry.Steps(recipe, arguments).Select(s => s with { Page = page })];
         }
         catch (ArgumentException ex)
         {
@@ -224,11 +265,29 @@ internal sealed class UIActionTools
             return MentorUtils.ToolSuccessAction(recipe.Name);
         }
 
+        // BUG-287 — the reason comes from the user's browser, which its user controls: a reason that says the recipe does
+        // not work on its page turns it off for this session at once, and for everyone only once enough signed-in users
+        // found it so; any other reason leaves it on.
         var reason = string.IsNullOrWhiteSpace(outcome.Reason) ? "missing" : outcome.Reason;
-        _recipes.TurnOff(recipe, reason);
-        _logger.LogWarning("[MentorAgent] recipe.element-missing: the recipe '{Name}' could not be done at step {Step} ({Reason}) and is now off.",
-            recipe.Name, outcome.Step + 1, reason);
-        throw new MentorRecipeNotDoneException(recipe.Name, outcome.Step, reason);
+        if (reason == MentorRecipeRegistry.WrongPage)
+        {
+            // BUG-286 — the browser left the page: nothing ran, and the recipe works.
+            _logger.LogWarning("[MentorAgent] recipe.wrong-page: the recipe '{Name}' was not run: the browser is no longer on its page.",
+                recipe.Name);
+            throw new MentorRecipeNotDoneException(recipe.Name, outcome.Step, reason, off: false);
+        }
+        var breaks = MentorRecipeRegistry.Breaks(reason);
+        var everyone = false;
+        if (breaks)
+        {
+            _sessionOff.TurnOff(recipe);
+            var user = _readUser is null ? null : await _readUser(ct);
+            everyone = _recipes.Report(recipe, reason, MentorPageDirectory.ViewerOf(user));
+        }
+        _logger.LogWarning("[MentorAgent] recipe.element-missing: the recipe '{Name}' could not be done at step {Step} ({Reason}) and {Off}.",
+            recipe.Name, outcome.Step + 1, reason,
+            everyone ? "is now off for everyone" : breaks ? "is now off in this session" : "stays on");
+        throw new MentorRecipeNotDoneException(recipe.Name, outcome.Step, reason, breaks);
     }
 
     /// <summary>
@@ -361,9 +420,7 @@ internal sealed class UIActionTools
 
         private static AIFunction Schema(UIActionRegistration reg)
         {
-            var description = string.IsNullOrWhiteSpace(reg.ParameterHint)
-                ? reg.Description
-                : $"{reg.Description} (parameter: {reg.ParameterHint})";
+            var description = DescriptionOf(reg);
 
             return AIFunctionFactory.Create(
 #pragma warning disable CS1998

@@ -237,6 +237,25 @@ public sealed class AccessibilityBrowserTests
     }
 
     [BrowserFact]
+    public async Task A_panel_opened_before_the_widget_s_script_came_opens_its_tour_once_the_script_is_there()
+    {
+        // BUG-270: the tour, started with the panel, asked the widget's script at once whether it had been seen; opened
+        // before the browser had run the script, as on a slow network, the panel never showed it for the visit. The cause
+        // of the Esc test above that failed under load. The script is held until the panel is open: a fixed delay was
+        // shorter than opening the site and the panel on a busy machine, and the script had come first (Bug 2000).
+        await using var site = await WidgetSite.OpenAsync(o => o.EnableOnboardingTour = true, holdScript: true);
+        await site.OpenPanelAsync();
+        (await site.TextAsync("String(typeof window.MentorAgent)")).Should().Be("undefined",
+            "the panel is open before the script, the case of this test");
+        (await site.TextAsync("String(!!document.querySelector('.bm-tour'))")).Should().Be("false",
+            "nothing of the tour is asked of a script that is not there yet");
+
+        site.ReleaseScript();
+
+        await site.UntilAsync("!!document.querySelector('.bm-tour')", "the tour did not open once the script came");
+    }
+
+    [BrowserFact]
     public async Task Esc_closes_the_image_URLs_field_first_and_the_panel_stays_open()
     {
         await using var site = await WidgetSite.OpenAsync(o => o.EnableImageInput = true);
@@ -597,17 +616,28 @@ internal sealed class WidgetSite : IAsyncDisposable
     /// <summary>The circuit's services, once the widget's page has rendered.</summary>
     internal IServiceProvider Circuit => WidgetA11yPage.Circuits[Run];
 
+    /// <summary>The widget's MentorAgent.js, held until <see cref="ReleaseScript"/>; null when it is served at once.</summary>
+    internal TaskCompletionSource? HeldScript { get; init; }
+
+    /// <summary>Serves the widget's script that <c>holdScript</c> held: the browser runs it now.</summary>
+    internal void ReleaseScript() => HeldScript?.TrySetResult();
+
     public async ValueTask DisposeAsync()
     {
+        ReleaseScript();
         WidgetA11yPage.Circuits.TryRemove(Run, out _);
         await Browser.DisposeAsync();
         await App.DisposeAsync();
     }
 
     // scriptDelay: how long the widget's MentorAgent.js waits before it is served; it then comes after the widget's first
-    // render, as on a slow network (BUG-261).
-    internal static async Task<WidgetSite> OpenAsync(Action<MentorOptions>? configure = null, TimeSpan? scriptDelay = null)
+    // render, as on a slow network (BUG-261). holdScript: it waits until the test calls ReleaseScript, 20 s at most, so
+    // that a test can do what it must before the script comes whatever the load of the machine (Bug 2000: a fixed delay
+    // was shorter than opening the site and the panel under load).
+    internal static async Task<WidgetSite> OpenAsync(Action<MentorOptions>? configure = null, TimeSpan? scriptDelay = null,
+                                                     bool holdScript = false)
     {
+        var held = holdScript ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         var chat = new FakeChatClient();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -636,6 +666,11 @@ internal sealed class WidgetSite : IAsyncDisposable
         app.MapGet("/_content/Novior.MentorAgent.Abstractions/{**path}", async (string path) =>
         {
             if (scriptDelay is { } delay && path.Equals("js/MentorAgent.js", StringComparison.OrdinalIgnoreCase)) await Task.Delay(delay);
+            if (held is not null && path.Equals("js/MentorAgent.js", StringComparison.OrdinalIgnoreCase))
+            {
+                try { await held.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
+                catch (TimeoutException) { }   // served anyway: the test's own wait then says what did not happen
+            }
             var file = Path.GetFullPath(Path.Combine(assets, path));
             if (!file.StartsWith(assets, StringComparison.OrdinalIgnoreCase) || !File.Exists(file)) return Results.NotFound();
             return Results.File(file, types.TryGetContentType(file, out var type) ? type : "application/octet-stream");
@@ -655,7 +690,7 @@ internal sealed class WidgetSite : IAsyncDisposable
             }),
         }, CancellationToken.None);
         await browser.OpenAsync(new Uri($"{app.Urls.First()}/recipes/widget?run={run}"), Wait, CancellationToken.None);
-        var site = new WidgetSite { App = app, Browser = browser, Chat = chat, Run = run, Observer = observer };
+        var site = new WidgetSite { App = app, Browser = browser, Chat = chat, Run = run, Observer = observer, HeldScript = held };
         await site.UntilAsync("!!document.querySelector('.bm-fab')", "the widget did not render");
         return site;
     }

@@ -321,6 +321,27 @@ public sealed class MemoryToolsTests
     }
 
     [Fact]
+    public async Task The_log_of_the_memory_names_the_fact_never_what_it_says_nor_the_users_id()
+    {
+        // BUG-293: the Debug lines wrote the user's id, often an e-mail address, and the text of the fact.
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.UseMemoryContext = true;
+            o.MemoryAutoCapture = false;
+        });
+        host.Auth.SignIn("ada@example.com");
+        host.Chat!.CallTool("remember", new { key = "allergy", value = "peanuts since 2019" }).Say("noted");
+        await host.RunTurnAsync("remember my allergy");
+        host.Chat!.CallTool("forget_all").Say("done");
+        await host.RunTurnAsync("forget everything");
+
+        var memory = string.Join("\n", host.Logs.Records.Where(r => r.Message.Contains("Memory ")).Select(r => r.Message));
+        memory.Should().Contain("Memory saved").And.Contain("Memory cleared").And.Contain("allergy").And.Contain("caller#");
+        memory.Should().NotContain("peanuts", "what the user said stays out of the log")
+            .And.NotContain("ada@example.com", "the user is a fingerprint, as in every other line (BUG-148)");
+    }
+
+    [Fact]
     public async Task The_forget_all_tool_clears_the_store()
     {
         await using var host = MentorHostFixture.Create(o =>

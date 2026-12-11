@@ -67,6 +67,68 @@ public sealed class BrowserStopTests
         }
     }
 
+    [Fact]
+    public void A_profile_whose_file_a_killed_helper_holds_for_seven_seconds_is_deleted_once_the_helper_is_gone()
+    {
+        // BUG-284: on a busy machine a killed helper of the browser kept its files open longer than the 5 seconds the profile
+        // was tried for, and the profile, with the cookies of the scanned page, stayed on the disk. The profile now waits
+        // for the job's processes to be gone; here the helper goes, and lets its file go, after 7 seconds.
+        if (!OperatingSystem.IsWindows()) return;
+        var profile = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mentor-profile-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        var held = new FileStream(Path.Combine(profile, "Cookies"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+        var gone = false;
+        var helper = new Thread(() =>
+        {
+            Thread.Sleep(TimeSpan.FromSeconds(7));
+            held.Dispose();
+            Volatile.Write(ref gone, true);
+        }) { IsBackground = true };
+        helper.Start();
+        try
+        {
+            CdpBrowser.DeleteProfile(profile, () => Volatile.Read(ref gone), CdpBrowser.JobWait);
+
+            Directory.Exists(profile).Should().BeFalse("the profile waits for the helper to be gone, then goes");
+        }
+        finally
+        {
+            helper.Join();
+            if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_job_is_empty_only_once_its_process_is_gone()
+    {
+        // BUG-284: what the profile waits for. A job that answered "empty" at once would wait for nothing, and one that never
+        // did would hold every scan for 30 seconds.
+        if (!OperatingSystem.IsWindows()) return;
+        using var helper = Process.Start(new ProcessStartInfo("ping", "-n 120 127.0.0.1")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+        })!;
+        using var job = BrowserJob.TryContain(helper);
+        try
+        {
+            job.Should().NotBeNull("Windows puts the process in a job");
+            job!.IsEmpty.Should().BeFalse("its process runs");
+
+            job.Terminate();
+
+            var waited = Stopwatch.StartNew();
+            while (!job.IsEmpty && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(50);
+            job.IsEmpty.Should().BeTrue("the process ended with the job");
+            helper.WaitForExit(10_000).Should().BeTrue();
+            job.IsClosed.Should().BeFalse("ended, the job stays open until it is disposed");
+        }
+        finally
+        {
+            if (!helper.HasExited) helper.Kill(entireProcessTree: true);
+        }
+    }
+
     [BrowserTheory]
     [InlineData(true)]
     [InlineData(false)]

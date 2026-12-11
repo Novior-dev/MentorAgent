@@ -84,6 +84,13 @@ public sealed record EvalConversation(string Name, IReadOnlyList<EvalTurn> Turns
 public sealed record MentorEvalResult
 {
     public required string Input { get; init; }
+
+    /// <summary>
+    /// The reply text. For a turn of an <see cref="EvalConversation"/>, the turn's replies, in order, separated by a
+    /// blank line: a turn can have more than one, for example the second request of
+    /// <see cref="Options.MentorOptions.CheckAnnouncedActions"/>, or the reply after a blocking approval, which the widget shows
+    /// as messages of their own (BUG-267). The judge reads the same text.
+    /// </summary>
     public required string Output { get; init; }
     public long InputTokens { get; init; }
     public long OutputTokens { get; init; }

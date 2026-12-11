@@ -5,7 +5,8 @@ from this repository. Its pages take the style of the MentorAgent site and come 
 
 ## Run it
 
-You need the .NET 10 SDK and a key for OpenAI or Azure OpenAI.
+You need the .NET 10 SDK and a key for OpenAI or Azure OpenAI. The repository pins the .NET SDK in
+[`global.json`](../global.json) (rollForward `disable`): install that exact version to build it.
 
 ```bash
 git clone https://github.com/Novior-dev/MentorAgent.git
@@ -90,9 +91,9 @@ The demo references the library's projects, so it always runs the code of this r
 application, reference the package instead, together with the SDK of the provider you use:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent" Version="1.5.0" />
+<PackageReference Include="Novior.MentorAgent" Version="1.6.0" />
 <PackageReference Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
-<PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.0" />
+<PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
 ```
 
 Then follow the [main README](../Novior.MentorAgent/README.md).

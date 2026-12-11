@@ -123,11 +123,12 @@ public static class ServerEndpointExtensions
                 IResult? denied;
                 using (var ownerScope = scopes.TryEnter(connectionId))
                 {
+                    // The owner stays recorded (BUG-304): the connection leaves the map of scopes before its
+                    // disposal cancels the wait, and forgotten here, the next answer found no owner, skipped this
+                    // check and approved a wait still alive. The hub forgets the connection's owners once its
+                    // scope is disposed, when nothing is left to answer.
                     if (ownerScope is null)
-                    {
-                        owners.Forget(actionId);
                         return Results.NotFound();
-                    }
                     denied = OwnershipCheck(ownerScope.Services, http);
                 }
                 if (denied is not null)

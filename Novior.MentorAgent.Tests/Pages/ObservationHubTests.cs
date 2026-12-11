@@ -77,15 +77,20 @@ public sealed class ObservationHubTests
         // The server reads no page of its own: /l1/home is only the client's, sent with ReportPages, which this client
         // reads slowly after it connects. An observation sent before it would reach the server first, find no page and
         // be left out. (Once ReportPages is sent, the hub takes a connection's calls in order.)
+        // BUG-292: the test server signs its users in, so only a signed-in user's client adds its pages.
         await using var app = await ServerAppFactory.CreateAsync(o => o.AutoMentor.Enabled = true);
-        MentorHubClient Client() => new(new MentorAgentBlazorOptions
+        MentorHubClient Client(string user) => new(new MentorAgentBlazorOptions
         {
             HubUrl = new Uri(app.BaseAddress, "mentor-hub").ToString(),
-            ConfigureConnection = c => c.HttpMessageHandlerFactory = _ => app.CreateHandler(),
+            ConfigureConnection = c =>
+            {
+                c.HttpMessageHandlerFactory = _ => app.CreateHandler();
+                c.Headers[ServerAppFactory.AsUserHeader] = user;
+            },
             PageAssemblies = [Tests],
         }, NullLogger<MentorHubClient>.Instance) { BeforeReportPages = () => Task.Delay(1500) };
-        await using var first = Client();
-        await using var second = Client();
+        await using var first = Client("anna");
+        await using var second = Client("bruno");
 
         foreach (var client in new[] { first, second })
         {
@@ -155,15 +160,20 @@ public sealed class ObservationHubTests
     {
         // The widget opens the hub at the first message: the observation starts long before. Nothing is lost, and the
         // browser is never told to stop because the hub is not there yet.
+        // BUG-292: the test server signs its users in, so only a signed-in user's client adds its pages.
         await using var app = await ServerAppFactory.CreateAsync(o => o.AutoMentor.Enabled = true);
-        MentorHubClient Client() => new(new MentorAgentBlazorOptions
+        MentorHubClient Client(string user) => new(new MentorAgentBlazorOptions
         {
             HubUrl = new Uri(app.BaseAddress, "mentor-hub").ToString(),
-            ConfigureConnection = c => c.HttpMessageHandlerFactory = _ => app.CreateHandler(),
+            ConfigureConnection = c =>
+            {
+                c.HttpMessageHandlerFactory = _ => app.CreateHandler();
+                c.Headers[ServerAppFactory.AsUserHeader] = user;
+            },
             PageAssemblies = [Tests],
         }, NullLogger<MentorHubClient>.Instance);
-        await using var first = Client();
-        await using var second = Client();
+        await using var first = Client("anna");
+        await using var second = Client("bruno");
         using var firstObserver = new WasmPageObserver(first, NullLogger<WasmPageObserver>.Instance);
         using var secondObserver = new WasmPageObserver(second, NullLogger<WasmPageObserver>.Instance);
 

@@ -51,6 +51,24 @@ public sealed class FormActionTests
         public string? OneTimeCode { get; set; }
     }
 
+    public sealed class Notes
+    {
+        [PasswordPropertyText] public string? Mask { get; set; }
+        [PasswordPropertyText(true)] public string? Phrase { get; set; }
+        [PasswordPropertyText(false)] public string? Motto { get; set; }
+    }
+
+    [Fact]
+    [Trait("Rule", "form.sensitive")]
+    public void PasswordPropertyText_with_no_argument_is_sensitive_and_only_false_written_so_says_it_is_not()
+    {
+        // BUG-273 — the XML comment of RegisterForm named [PasswordPropertyText], and the code wanted (true): with no
+        // argument the attribute's Password is false, and the field was offered to the model.
+        var form = MentorForm.Create(typeof(Notes), "notes", new MentorFormOptions());
+
+        form.Fields.Select(f => f.Name).Should().Equal(["motto"], "Mask and Phrase are passwords; Motto says it is not one");
+    }
+
     private static MentorForm Form(Action<MentorFormOptions>? configure = null)
     {
         var options = new MentorFormOptions();

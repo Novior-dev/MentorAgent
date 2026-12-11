@@ -64,6 +64,59 @@ public sealed class ForcedReadWithoutFilterTests
         first.ToolNames.Should().Contain("route_to_specialist");
     }
 
+    // ── 749 · a provider that refuses a required tool choice ──────────────────────
+
+    [Fact]
+    public async Task On_Anthropic_a_record_question_declares_only_the_reads_and_asks_for_one()
+    {
+        // Anthropic's client sends RequireAny as tool_choice "any", which Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2
+        // and Mythos 5.1 and 5.2 answer with 400: the turn failed on its first call.
+        await using var host = Host();
+        host.Chat!.ProviderName = "anthropic";
+        host.Chat.Say("LOOKUP").CallTool("count_open_orders").Say("Sono 3.");
+
+        await host.RunTurnAsync(Question);
+
+        var calls = CoordinatorCalls(host);
+        calls[0].ToolMode.Should().Be(ChatToolMode.Auto, "a required tool choice is a 400 on Anthropic's latest models");
+        calls[0].ToolNames.Should().BeSubsetOf([.. Reads, .. WaysOut], "the request still declares only what the call may be");
+        (calls[0].Instructions ?? "").Should().Contain("Your first step now is a call to one of these tools, before any text:")
+            .And.Contain("count_open_orders").And.Contain("route_to_specialist");
+        (calls[1].Instructions ?? "").Should().NotContain("Your first step now is a call", "only the first call is asked");
+        host.Logs.Records.Should().ContainSingle(r => r.Message.Contains("does not accept a required tool choice"));
+    }
+
+    [Fact]
+    public async Task On_Anthropic_a_reply_without_the_asked_call_is_not_taken_for_a_provider_that_ignores_tool_choice()
+    {
+        // The warning is for a provider that answers a required call without one (Ollama): it says the options do
+        // nothing there. Here nothing was required, and the provider is not to blame.
+        await using var host = Host();
+        host.Chat!.ProviderName = "anthropic";
+        host.Chat.Say("LOOKUP").Say("Non saprei.");
+
+        await host.RunTurnAsync(Question);
+
+        host.Logs.Records.Should().NotContain(r => r.Message.Contains("required a tool call"));
+    }
+
+    [Theory]
+    [InlineData("openai")]
+    [InlineData(null)]
+    public async Task Another_provider_or_none_still_requires_the_read(string? provider)
+    {
+        await using var host = Host();
+        host.Chat!.ProviderName = provider;
+        host.Chat.Say("LOOKUP").CallTool("count_open_orders").Say("Sono 3.");
+
+        await host.RunTurnAsync(Question);
+
+        var first = CoordinatorCalls(host)[0];
+        first.ToolMode.Should().Be(ChatToolMode.RequireAny);
+        (first.Instructions ?? "").Should().NotContain("Your first step now is a call");
+        host.Logs.Records.Should().NotContain(r => r.Message.Contains("does not accept a required tool choice"));
+    }
+
     [Fact]
     public async Task With_tool_filtering_on_but_no_embedding_model_the_read_is_required_too()
     {

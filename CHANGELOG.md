@@ -1,8 +1,9 @@
 # Changelog
 
 All notable changes to the MentorAgent packages are documented in this file: Novior.MentorAgent,
-Novior.MentorAgent.Abstractions, Novior.MentorAgent.Blazor, Novior.MentorAgent.Server and
-Novior.MentorAgent.Declarative. The five packages are released together and share one version number.
+Novior.MentorAgent.Abstractions, Novior.MentorAgent.Blazor, Novior.MentorAgent.Server,
+Novior.MentorAgent.Declarative, Novior.MentorAgent.Scanner and Novior.MentorAgent.Cli. The seven packages are
+released together and share one version number.
 
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). A bullet that concerns one
@@ -27,6 +28,256 @@ names of their time.
 -->
 
 ## [Unreleased]
+
+## [1.6.0] - 2026-12-11
+
+MentorAgent has a new logo, on the packages and as the widget's default avatar, and nuget.org shows a short page for
+Novior.MentorAgent. With the chat clients of Anthropic and Google, Claude's latest models no longer fail a turn that
+must start with a tool call, Gemini's calls without an id get ids of their own, and a busy provider says so; the
+README says how to use them, and the OpenAI client on Mistral's endpoint, each checked offline. The tools of an MCP
+server you consume can have rules of their own, roles, confirmation and read-only, and
+`IMentorActionCatalog.GetMcpTools()` lists them. MentorAgent builds on the MCP SDK 2.4.1, so an MCP session belongs
+to the user who opened it: breaking for Server hosts whose users carry none of `NameIdentifier`, `sub` or `Upn`.
+`Microsoft.Extensions.AI` is 11.0.1. `MentorRecipeSourceReport.Versions` gives each recipe's version,
+`IMentorAgentCatalog.RemoteAgents` lists the agents of other systems, `OnAgentAnswering` (the frame `answering` over
+SSE) says who answers in a turn, and a turn is refused while the assistant is turned off. A page can greet in its own
+language, the widget shows each message's time in the user's zone and works better on phones, the scan deletes its
+browser's profile at its end or, on a very busy machine, at the next scan, and many fixes bring what the gate, the
+observation of the pages and the UI actions on Path B and over the hub do in line with the documentation. New in the
+repository: THREAT-MODEL.md, PRIVACY.md, a map of the risks of LLM applications, CONTRIBUTING.md and SUPPORT.md.
+
+### Security
+
+- **Breaking — Novior.MentorAgent.Server:** an MCP session belongs to the user who opened it. Up to 1.5.x two users
+  signed in with none of `ClaimTypes.NameIdentifier`, `sub` or `ClaimTypes.Upn` — Windows authentication, or an
+  API-key scheme — were taken for the same user: one who learned the other's `Mcp-Session-Id` could use that session
+  and end it, with their own roles (GHSA-x863-g495-4cjc). MentorAgent now builds on `ModelContextProtocol` and
+  `ModelContextProtocol.AspNetCore` 2.4.1 (from 2.3.0), which refuse such a user a session with a 403: give your
+  users one of the three claims with an `IClaimsTransformation`, as the Server README shows. Anonymous sessions, and
+  hosts with ASP.NET Core Identity or JwtBearer, do not change. This also fixes 1.5.x, where a direct reference to
+  `ModelContextProtocol.AspNetCore` 2.4.1 gives the same check (BUG-296, S2).
+- **Novior.MentorAgent.Server:** for a moment after the owner's hub connection closed, a confirmation could be
+  approved by anybody who knew its action id. `POST /mentor/approve` answered a late answer with a 404 and forgot the
+  action's owner while the turn still waited: the next answer found no owner, was not checked, and approved the
+  action. Now every answer is a 404 until the end of the connection has cancelled the turn. This affects the earlier
+  versions too, from 1.0.0; from 1.5.0 the moment lasts as long as a request still running on the closed connection,
+  up to 30 seconds. The action id reaches only the owner's connection (BUG-304, S2).
+- **Novior.MentorAgent, Novior.MentorAgent.Abstractions:** the packages depend on `Microsoft.AspNetCore.Components.Web`
+  and `Microsoft.AspNetCore.Components.Authorization` 10.0.16 (from 10.0.3). The `Microsoft.Extensions.Validation` they
+  bring, up to 10.0.15, is covered by advisory GHSA-rqwp-67g9-2w53 (CVE-2026-136568, high): a denial of service through
+  validation errors that accumulate quadratically. Update the ASP.NET Core runtime of your hosts to 10.0.16 or later,
+  which fixes the application itself; a WebAssembly client gets the fix from these packages. A project that references
+  a `Microsoft.Extensions.*` or `Microsoft.AspNetCore.Components.*` package of an earlier 10.0 release raises it to
+  10.0.16, or restore can report a downgrade (NU1605).
+
+### Added
+
+- **Novior.MentorAgent.Abstractions:** `ChatWidget` has a `WelcomeMessage` parameter, the page's own greeting, in place
+  of `MentorOptions.WelcomeMessage`. Set with `Language`, it greets the Italian pages in Italian and the English pages
+  in English; like the application's, it is HTML and can carry a link. Left empty, the application's greeting shows,
+  as before.
+- **Novior.MentorAgent:** `MentorRecipeSourceReport.Versions` gives, for each recipe a source loaded and in the order of
+  `Loaded`, its route, its name and the version MentorAgent uses for it, the same that turns a recipe off: 64
+  lowercase hexadecimal characters, opaque, to compare only for equality.
+- **Novior.MentorAgent:** `MentorMcpServer.Tools` gives the tools of an MCP server the application consumes rules of
+  their own, one by one, by the tool's name (`MentorMcpToolRules`): `RequiredRoles` (the tool is offered to, and runs
+  for, only a user who holds one), `RequiresConfirmation` (decides for that tool, either way) and `ReadOnly` (in place
+  of the server's `readOnlyHint`). Also in configuration, `MentorAgent:McpServers:<i>:Tools:<tool>:…`; a rule left
+  unset follows the server. New rule in ACTION-RULES.md: `mcp.tool-rules`.
+- **Novior.MentorAgent.Abstractions:** `IMentorActionCatalog.GetMcpTools()` lists the tools of the MCP servers the
+  application consumes as MentorAgent offers them to the model, one `MentorMcpToolInfo` each: the server, the tool's
+  name, its roles, whether a call asks for a confirmation, and whether the application declares it read-only. Server by
+  server in the order of `McpServers`; a name two servers give is listed with each, the one the agent calls first. A
+  catalogue written before the member lists none. New rule in ACTION-RULES.md: `mcp.tool-catalog`.
+- **Novior.MentorAgent:** `IMentorAgentCatalog.RemoteAgents` lists the agents of other systems the application uses:
+  those of `MentorOptions.RemoteAgents`, then those an `IMentorAgentSource` declares in the new
+  `MentorAgentSourceResult.RemoteAgents`, by name and by the address of the agent card, without its user name,
+  password, query or fragment; the headers are never listed. A source's agents are kept from the session that declared
+  them, at most `MentorRemoteAgentLimits.MaxPerSource` (100) per source, the most recently declared.
+- **Novior.MentorAgent.Abstractions:** `IMentorStateService.OnAgentAnswering` says who answers in a turn, once for
+  each agent and before its text: the assistant alone (`Coordinator`), a specialist (`Specialist`), an agent of another
+  system (`Remote`) or a team member (`TeamMember`, with its team), as a `MentorAnswerer`. The event has a default
+  implementation, so an `IMentorStateService` written before still compiles.
+- **Novior.MentorAgent.Server:** the hub sends it as `AgentAnswering` (kind, name, team) and `/mentor/chat` as the
+  frame `answering`; a client that does not know them ignores them and reads the same text.
+- **Novior.MentorAgent:** the README says how to use the chat clients of Anthropic (`Anthropic` 13.3.0) and Google
+  (`Google.GenAI` 1.27.0), and the OpenAI client of `Microsoft.Extensions.AI.OpenAI` on Mistral's endpoint
+  (`https://api.mistral.ai/v1`). Each was checked offline, against its provider's published API, on the requests of
+  every step of a turn; no call was made to the providers. For Mistral use the OpenAI client: `Mistral.SDK` 2.3.1
+  drops the tool call and its result from the next request. With these clients the span of each model call carries
+  the provider the client names, in `gen_ai.provider.name` (`anthropic`, `gcp.gen_ai`, and `openai` for Mistral, told
+  by `server.address`), with the model, the tokens and who made the call: what a host needs to count the costs of
+  each provider.
+
+### Changed
+
+- **All packages:** their icon is the new MentorAgent logo, and so is the widget's default avatar, the assistant's
+  picture in the panel, beside its messages and in the typing indicator. An application that sets its own
+  `AvatarUrl` sees no change.
+- **Novior.MentorAgent:** nuget.org shows a short page for the package, with the quick start and links that work
+  there; the full reference stays in the package's README on GitHub.
+- **Novior.MentorAgent.Scanner, Novior.MentorAgent.Cli:** their public API is now checked against 1.5.0, the first
+  release of the two packages, like the other five.
+- **Novior.MentorAgent:** on Path B (a pre-built `AIAgent`) a UI action run through `invoke_ui_action` is decided under
+  its own name, as on Path A (BUG-275): the decisions the observers receive, the requests the action policies are
+  asked and `OnToolResult` carry the action's name, with `Kind` `UI`, in place of `invoke_ui_action`. A name the page
+  does not have is still `invoke_ui_action`'s. What to do: an observer, a policy or an `OnToolResult` that looks for
+  `invoke_ui_action` to find the UI actions of Path B looks for `Kind` `UI`, or for the actions' names, as on Path A.
+- **Novior.MentorAgent.Abstractions:** on a touch screen without a mouse (`hover: none` and `pointer: coarse`), Enter
+  in the message field goes to a new line and the send button sends; the hints under the field are left out there
+  (BUG-279). With a keyboard and a mouse nothing changes. What to do: nothing, unless your own CSS shows
+  `.bm-input-hint` on phones, or your page sends with Enter through the field's events.
+- **Novior.MentorAgent.Abstractions, Novior.MentorAgent:** `Microsoft.Extensions.AI` 11.0.1 (from 11.0.0), a servicing
+  release; no change for applications.
+- **Novior.MentorAgent, Novior.MentorAgent.Server:** with the assistant turned off (`IMentorAssistantStatus.IsOn`
+  false) a turn is refused before anything is built or asked of the model, however it arrives: the hub,
+  `/mentor/chat`, A2A or the host's own call. Up to 1.5.x only the widget closed its field. The turn ends with the
+  widget's text, "The assistant was turned off by the administrator"; over SSE the `error` frame also carries
+  `"code":"assistant.off"`, and an A2A task fails with that text. Nothing is written in the conversation. The MCP
+  server's actions stay available: they run the application's code and call no model. A status that cannot be read
+  does not refuse the turn, and a warning says why. What to do: nothing, unless a program of yours calls the assistant
+  while it is turned off and expects an answer.
+
+### Fixed
+
+- **Novior.MentorAgent:** with Anthropic's chat client, `RequireLookupForRecordQuestions` and
+  `RequireActionForChangeRequests` no longer make the first call of a turn fail on Claude's latest models, which
+  answer a required tool choice with an error: the request declares only the tools the call may be, and asks the model
+  in its instructions to call one of them first. Known from the provider the chat client, the strong one or the agent
+  names. Other providers keep the required choice.
+- **Novior.MentorAgent:** a provider that gives its function calls no id, as Google's Gemini does, no longer logs a
+  warning about two calls with the same id; the calls still get ids of their own, and that is logged at Debug.
+- **Novior.MentorAgent.Server:** over SSE, a turn with more than one message reached the client as one text, the
+  chunks of each message one after the other with nothing between them: the explanation before an approval and the
+  reply after it, or the reply the announced-action check doubted and the one its second request wrote. A new frame,
+  `{"type":"messageCompleted"}`, ends each message, and `completed` still ends the turn. It is additive: a client that
+  ignores the types it does not know reads the answer as before (BUG-266, S3).
+- **Novior.MentorAgent:** after a blocking approval the reply opened with a paragraph break, `"\n\nRefund issued."`:
+  the break that separates the text before and after a tool call, though the gate had already closed the message
+  before its banner. The reply after the approval now opens a message of its own with its first word; a further tool
+  call inside it is still a paragraph break, and a turn buffered for moderation keeps its break (BUG-269, S4).
+- **Novior.MentorAgent:** an MCP server reached over a URL and made with the default, stateless, transport of
+  ModelContextProtocol 2.x was left out of every turn with "connected but does not answer ping". The client prefers
+  the 2026-07-28 revision of the protocol, which has no `ping`, and the server answered 404. A connection just opened
+  is no longer asked; a cached one is not asked on that revision; and a server that answers `ping` with an error is
+  up. When a ping fails, the Warning says why (BUG-268, S3).
+- **Novior.MentorAgent.Abstractions:** without a prerender, a visitor who opened the panel before the browser had run
+  the widget's script never saw the onboarding tour for the visit: the tour asked the script at once whether it had been
+  seen, and the failed call was not made again. The tour now waits for the script, as the first render does since
+  BUG-261; the panel still opens at once. A script that never comes is said in one Warning, which names the tour too
+  (BUG-270, S3).
+- **Novior.MentorAgent:** `MentorEvaluator.RunConversationsAsync` read a turn with more than one reply as one text,
+  in `Output` and in what the judge scored: the reply the announced-action check doubted and the one its second
+  request wrote, or the explanation before a blocking approval and the reply after it. `Output` is now the turn's
+  replies, in order, separated by a blank line, and the judge reads the same text. A test that compares the `Output`
+  of such a turn with a fixed text now finds the blank line between the replies (BUG-267, S4).
+- **Novior.MentorAgent:** over A2A, the second attempt at a request answered without a tool required a tool call, and
+  Anthropic's client sends that as `tool_choice: any`, which Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and
+  Mythos 5.1 and 5.2 refuse with 400: the task failed. When the chat client, the strong one or the agent names
+  `anthropic` as its provider, the second attempt now asks for the call in its notice instead; other providers keep
+  the required call. On 1.5.0, give the agent served over A2A a model that takes it: Claude Opus 5, Sonnet 5,
+  Haiku 5.5 or Fable 5 (BUG-271, S3).
+- **Novior.MentorAgent:** the tool of a team given by an `IMentorTeamSource` went to the policies as an action of the
+  application, so a policy that governs by name refused a team it did not know; its provenance was `Unknown`. A
+  source's team is now a team as one written in C# is: the policies are not asked about its tool, its provenance is
+  `Application`, and its members' tools are still decided one by one. On 1.5.0, a policy that governs by name lets
+  the sources' team names through (BUG-272, S3).
+- **Novior.MentorAgent.Abstractions:** a form's property with `[PasswordPropertyText]` and no argument was offered to
+  the model, though the XML comment of `RegisterForm` named the attribute among the marks of a sensitive field: it
+  counted only with `true`. Any `[PasswordPropertyText]` now makes the field sensitive; only
+  `[PasswordPropertyText(false)]`, written so, says it is not a password (BUG-273, S3).
+- **Novior.MentorAgent:** past the application's limits of the observation of the pages, the elements waiting for a
+  second user or a page's elements, nothing more was kept and the browser was still told to go on. It is now told
+  to stop, as past its own limits (BUG-274, S4).
+- **Novior.MentorAgent:** on Path B (a pre-built `AIAgent`) the page's UI actions run through the `invoke_ui_action`
+  dispatcher, and the gate decided only the dispatcher, a tool of the library: the action policies were never asked
+  about the action, and the observers did not see it by name. The gate now decides the action the dispatcher names,
+  as on Path A, with `Kind` `UI`: a policy's refusal or confirmation counts, and the decisions and `OnToolResult`
+  carry the action's name in place of `invoke_ui_action` (BUG-275, S3).
+- **Novior.MentorAgent, .Server:** on the hub, after `navigate_to` to another page, the rest of the turn still offered
+  the UI actions of the page left, which came from the client's snapshot: the client ignored a call to one, and the
+  model read it executed. `navigate_to` now takes them back on the hub too, as in a circuit, unless the path the
+  client says it shows is the page asked. A client that does not say its path (one that runs no recipe) is taken to
+  change page: a `navigate_to` to the page it already shows leaves that page's actions out for the rest of the turn,
+  and the next turn brings them back with the client's next snapshot (BUG-276, S3).
+- **Novior.MentorAgent:** on a host with Razor components that serves the hub too, as an Auto app, an action's
+  `NavigateTo` never moved a hub client: the page shown was read from a `NavigationManager` the hub's scope never
+  initialises. On the hub the page is now the client's, and the client is sent the navigation (BUG-277, S3).
+- **Novior.MentorAgent.Abstractions:** the panel's accessible name was "<BotName> Chat", and a failed UI action's
+  message began with "Error:", in English in every language. Both are now in the widget's language (BUG-278, S4).
+- **Novior.MentorAgent.Abstractions:** on a phone the widget read "Shift+Enter for new line", which a phone's keyboard
+  does not have, and its Enter sent: a message of two lines could not be written. See Changed (BUG-279, S4).
+- **Novior.MentorAgent.Abstractions:** the message field, where the focus goes when the panel opens, marked its focus
+  with a border of 1.5:1, under the 3:1 of WCAG 2.1 (1.4.11). The border is now `--bm-accent-bright`: 3:1 or more on
+  the field and on the panel in the three themes (BUG-280, S3).
+- **Novior.MentorAgent.Abstractions:** with the widget rendered on the server, the time under each message was the
+  server's: on a server in UTC, an hour or two behind for a user in Italy. The time is now the browser's, asked once
+  when the first message is sent (BUG-281, S3).
+- **Novior.MentorAgent.Abstractions:** the widget's default greeting promised to act on the user's behalf, also in an
+  application with no action. It now says that the assistant answers and guides, in the ten languages (BUG-282, S4).
+  An application with actions that wants to say so sets its `WelcomeMessage`.
+- **Novior.MentorAgent.Abstractions:** on a phone, with the keyboard open, the panel's header and its close button
+  left the top of the screen. Under 480 px the panel now follows the visual viewport, the part of the page the
+  keyboard leaves visible (BUG-283, S3).
+- **Novior.MentorAgent.Scanner:** on a busy machine the profile of the scan's browser, in the temporary folder, could
+  stay on the disk after the scan, with the cookies of the scanned page, as long as the application ran. On Windows the
+  scan now ends the browser's job and deletes the profile once the job reports none of its processes left, 30 seconds
+  at most; and the next scan deletes a profile left behind once its browser is gone, also while the application runs
+  (BUG-284, S4). On a very busy machine the profile can still stay until the next scan: see *Known issues*.
+- **Novior.MentorAgent, Novior.MentorAgent.Server, Novior.MentorAgent.Blazor:** a page's recipe could run on another
+  page: the one the user had moved to, or the one `navigate_to` opened in the same answer of the model. Each step now
+  names the page of its recipe; a WebAssembly client and `/mentor/agent.js` run nothing on another page, the model
+  reads that the recipe was not run, and the recipe stays on. After `navigate_to` the hub runs no recipe until the
+  client sends its page again. This also fixes 1.5.x, where the recipes came (BUG-286, S2).
+- **Novior.MentorAgent:** a recipe not done in one user's browser was off for every user until the application
+  restarted, whatever the reason the browser gave. Only an element of the page missing or of another kind, or a step
+  the runner does not know, now turns it off: for the session first, and for everyone once three signed-in users found
+  it so. A row or an option the model named that is not there, a hidden or disabled field, or an element the user
+  excluded leave the recipe on. This also fixes 1.5.x, where the recipes came (BUG-287, S3).
+- **Novior.MentorAgent:** with the Debug level on, the memory's lines wrote the user's id, often an e-mail address,
+  and what the fact said. They now name the user by the same fingerprint as the gate's lines, `caller#` and 10
+  hexadecimal characters, and the fact by its name only (BUG-293, S3).
+- **Novior.MentorAgent:** with `RateLimitPerUser` set, the limiter kept the ids, and the IP addresses of MCP callers
+  with no id, until 500 more checks came: on a quiet application, until it restarted. A timer now removes them once
+  their window is past, and stops when there is none (BUG-294, S3).
+- **Novior.MentorAgent.Abstractions, Novior.MentorAgent.Server:** a recipe could choose an option, or click a
+  button of a table's row, inside an element marked `data-mentor-exclude`. The runner now leaves them alone: the step
+  is not done, with `no-option` or `excluded`. This also fixes 1.5.x, where the recipes came (BUG-288, S3).
+- **Novior.MentorAgent.Scanner:** on Linux and macOS, where the temporary folder is shared, a folder another user
+  made with the name of a scan's profile could have a process of this user closed by the next scan. Only the
+  profiles this user made, readable by their owner only, are now cleaned up (BUG-289, S3).
+- **Novior.MentorAgent:** the observation of the pages kept in memory the labels and the forms' names the browsers
+  sent, while an element waited for a second user. They are now replaced by a fingerprint as soon as they arrive
+  (BUG-290, S4).
+- **Novior.MentorAgent:** the elements of the observation waiting for a second user never expired, and one
+  connection could fill them all. One now waits at most a day, and each user or connection has at most 500 waiting
+  (BUG-291, S3).
+- **Novior.MentorAgent, Novior.MentorAgent.Server:** any connection, also one with nobody signed in, could fill the
+  list of the pages with the routes it reported, and push out the pages the manifest describes. In an application
+  that signs its users in, only a signed-in connection now reports pages, and the host's and the manifest's pages
+  always have their room (BUG-292, S3).
+- **Novior.MentorAgent:** a tool of a consumed MCP server with the name of an action of a specialist, or of a member
+  of a team, was decided as that action: the `IMentorActionGovernor`, the action's roles and its confirmation applied to
+  it, and the policies read the application's provenance. Such a tool is now left out with a Warning, as one named like
+  an action of the coordinator, and the gate never reads a server's tool as an action of the application. This also
+  fixes 1.5.x (BUG-295, S2).
+- **Novior.MentorAgent:** with Anthropic's or Google's chat client, a busy provider, Anthropic's 529 "overloaded" or
+  Google's 429 `RESOURCE_EXHAUSTED`, was shown as a generic error. It now says that the service is busy and to try
+  again in a moment, as a 429 of OpenAI or Azure does. A Google quota that sends to the billing stays generic
+  (BUG-285, S3).
+
+### Known issues
+
+- **Novior.MentorAgent:** BUG-264 (S3, present from 1.4.0). With `RequireLookupForRecordQuestions`, when
+  `CheckAnnouncedActions` takes the reply to a record question for a reported action, its second request is required
+  again to call a read, with only the reads among its tools; the README says that request keeps the tool mode it had.
+  The reply the user gets is right, as the second request reads again. It is fixed in a later version, together with
+  the check's judgement of a reply that only states what a read returned.
+- **Novior.MentorAgent.Scanner:** BUG-297 (S4, from 1.6.0). On a very busy machine the profile of the scan's browser,
+  with the cookies of the scanned page, can still stay in the temporary folder after the scan. On Windows the wait for
+  the browser's processes can end while they still run, and their files are still held when the profile is deleted.
+  The next scan deletes it, also while the application runs; or delete the `mentor-ui-scan-*` folders in the
+  temporary folder once the application is stopped. It is fixed in a later version.
 
 ## [1.5.0] - 2026-11-26
 
@@ -2382,6 +2633,7 @@ names of their time.
 - **MentorAgent:** `MentorRemoteAgent.RequiredRoles` is not enforced: any user can reach a remote agent.
 
 [Unreleased]: https://www.nuget.org/packages/Novior.MentorAgent
+[1.6.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.6.0
 [1.5.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.5.0
 [1.4.1]: https://www.nuget.org/packages/Novior.MentorAgent/1.4.1
 [1.4.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.4.0

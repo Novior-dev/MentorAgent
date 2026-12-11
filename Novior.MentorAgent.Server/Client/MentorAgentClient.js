@@ -93,10 +93,17 @@ export function attach(connection, options) {
 
 async function answer(connection, server, o, runId, steps) {
   let outcome;
-  try {
-    outcome = await run(steps);
-  } catch {
-    outcome = { done: false, step: 0, reason: 'error' };
+  // BUG-286: the server sends with the steps the page it offered the recipe on, as path() said it; on another page
+  // nothing runs, and the answer says so.
+  const expected = Array.isArray(steps) && steps[0] && typeof steps[0].page === 'string' ? steps[0].page : null;
+  if (expected !== null && expected !== path()) {
+    outcome = { done: false, step: 0, reason: 'wrong-page' };
+  } else {
+    try {
+      outcome = await run(steps);
+    } catch {
+      outcome = { done: false, step: 0, reason: 'error' };
+    }
   }
   const id = connection.connectionId;
   if (!id) return;

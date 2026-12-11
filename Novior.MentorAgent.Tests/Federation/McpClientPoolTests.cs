@@ -176,7 +176,7 @@ public sealed class McpClientPoolTests
         first.Disposed.Should().BeTrue("the dead one is closed, not leaked");
     }
 
-    // ── A server that connects but does not answer ping (BUG-198) ───────────────
+    // ── A session just opened, and one that no longer answers (BUG-198, BUG-268) ─
 
     /// <summary>
     /// The call, with a deadline: before BUG-198 a session that never answered ping was reopened in a loop, for as
@@ -186,51 +186,51 @@ public sealed class McpClientPoolTests
         => pool.GetOrConnectAsync(Url(), new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
 
     [Fact]
-    public async Task A_server_that_connects_but_never_answers_ping_is_left_out_like_one_that_is_down()
+    public async Task A_session_just_opened_is_handed_out_without_a_ping()
     {
-        var clock = new TestClock(DateTimeOffset.UtcNow);
+        // BUG-268: its connect and its tools/list answered a moment ago. The ping could only fail, and on the stateless
+        // default of ModelContextProtocol 2.x it did: the server was left out like one that is down, for good.
         var logs = new TestLogCollector();
         var factory = new FakeMcpSessionFactory { NewSessionsAlive = false };
-        var pool = Pool(factory, clock, logs);
-        pool.FailureBackoff = TimeSpan.FromSeconds(30);
+        var pool = Pool(factory, new TestClock(DateTimeOffset.UtcNow), logs);
 
-        for (var i = 0; i < 3; i++)
-            await Assert.ThrowsAsync<McpSessionUnavailableException>(() => CallWithDeadline(pool));
+        var session = (FakeMcpSession)await CallWithDeadline(pool);
 
-        factory.Connects.Should().Be(1, "a session opened by this call that does not answer is a failed connect");
-        factory.Sessions.Single().Disposed.Should().BeTrue("the session that does not answer is closed");
-        logs.HasWarning("'docs' connected but does not answer ping").Should().BeTrue(logs.WarningText);
+        session.Pings.Should().Be(0, "a session this call opened is not asked whether it is alive");
+        session.Disposed.Should().BeFalse();
+        factory.Connects.Should().Be(1);
+        logs.WarningText.Should().NotContain("does not answer ping");
     }
 
     [Fact]
-    public async Task A_cached_session_that_died_is_reopened_once_then_the_server_is_left_out()
+    public async Task A_cached_session_is_asked_before_it_is_handed_to_the_next_caller()
     {
+        var factory = new FakeMcpSessionFactory();
+        var pool = Pool(factory);
+
+        var first = (FakeMcpSession)await pool.GetOrConnectAsync(Url(), default);
+        (await pool.GetOrConnectAsync(Url(), default)).Should().BeSameAs(first);
+
+        first.Pings.Should().Be(1, "the second caller gets the session after one ping");
+    }
+
+    [Fact]
+    public async Task A_cached_session_that_died_is_reopened_once_and_the_new_one_is_handed_out()
+    {
+        // BUG-198's bound, kept: one call opens at most one new session, and is never caught in a loop.
         var factory = new FakeMcpSessionFactory();
         var pool = Pool(factory, new TestClock(DateTimeOffset.UtcNow));
 
         var first = (FakeMcpSession)await pool.GetOrConnectAsync(Url(), default);
         first.Alive = false;
-        factory.NewSessionsAlive = false;
+        factory.NewSessionsAlive = false;   // the next would fail a ping too: it is not asked
 
-        await Assert.ThrowsAsync<McpSessionUnavailableException>(() => CallWithDeadline(pool));
+        var second = (FakeMcpSession)await CallWithDeadline(pool);
 
-        factory.Connects.Should().Be(2, "the session that died is reopened once, and the new one does not answer either");
-    }
-
-    [Fact]
-    public async Task After_the_backoff_a_server_that_did_not_answer_ping_is_tried_again()
-    {
-        var clock = new TestClock(DateTimeOffset.UtcNow);
-        var factory = new FakeMcpSessionFactory { NewSessionsAlive = false };
-        var pool = Pool(factory, clock);
-        pool.FailureBackoff = TimeSpan.FromSeconds(30);
-
-        await Assert.ThrowsAsync<McpSessionUnavailableException>(() => CallWithDeadline(pool));
-        clock.Advance(TimeSpan.FromMinutes(1));
-        factory.NewSessionsAlive = true;
-
-        (await CallWithDeadline(pool)).ServerName.Should().Be("docs");
-        factory.Connects.Should().Be(2);
+        second.Should().NotBeSameAs(first);
+        factory.Connects.Should().Be(2, "the session that died is reopened once");
+        first.Disposed.Should().BeTrue();
+        second.Pings.Should().Be(0);
     }
 
     // ── Housekeeping ────────────────────────────────────────────────────────────

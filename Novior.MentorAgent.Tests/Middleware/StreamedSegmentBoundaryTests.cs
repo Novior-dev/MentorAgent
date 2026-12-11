@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Novior.MentorAgent.Abstractions.Interfaces;
 using Novior.MentorAgent.Tests.Fakes;
 using Novior.MentorAgent.Tests.Harness;
 using Microsoft.Extensions.AI;
@@ -85,6 +86,88 @@ public sealed class StreamedSegmentBoundaryTests
                 .Where(e => e.Event == nameof(RecordingStateService.NotifyStreamingChunk))
                 .Select(e => e.Args[0] as string))
             .Should().Be("Una risposta sola, senza strumenti. Seconda frase.");
+    }
+
+    /// <summary>A response that writes a sentence and then asks for an action the blocking gate confirms.</summary>
+    private static ChatResponse TextThenGatedTool(string text)
+        => new(new ChatMessage(ChatRole.Assistant,
+            [new TextContent(text), new FunctionCallContent("call-refund", "issue_refund", new Dictionary<string, object?> { ["orderId"] = 7 })]))
+        {
+            ModelId = "fake-model",
+            Usage = new UsageDetails { InputTokenCount = 10, OutputTokenCount = 5 },
+        };
+
+    /// <summary>
+    /// Runs a turn whose banners the user approves, and returns what the screen was told, in order: "chunk:…" for each
+    /// chunk and "end" for each message closed. The state service is the real one: the gate waits on it.
+    /// </summary>
+    private static async Task<List<string>> ApprovedTurnAsync(
+        Action<FakeChatClient> script, Action<Novior.MentorAgent.Options.MentorOptions>? configure = null)
+    {
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.CheckAnnouncedActions = false;
+            o.MemoryAutoCapture = false;
+            configure?.Invoke(o);
+        });
+        script(host.Chat!);
+        var state = host.Get<IMentorStateService>();
+        var seen = new List<string>();
+        state.OnStreamingChunk += chunk => { lock (seen) seen.Add("chunk:" + chunk); };
+        state.OnStreamingCompleted += () => { lock (seen) seen.Add("end"); };
+        state.OnConfirmationRequired += req => _ = state.ConfirmAsync(req.ActionId);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        (await host.RunTurnAsync("rimborsa l'ordine 7", deadline.Token)).Should().BeNull();
+        lock (seen) return [.. seen];
+    }
+
+    /// <summary>The messages the widget builds: the chunks up to each end, joined; an end with no chunk is no message.</summary>
+    private static List<string> MessagesOf(List<string> seen)
+    {
+        var messages = new List<string>();
+        var current = new System.Text.StringBuilder();
+        foreach (var e in seen)
+        {
+            if (e.StartsWith("chunk:", StringComparison.Ordinal)) current.Append(e["chunk:".Length..]);
+            else if (current.Length > 0) { messages.Add(current.ToString()); current.Clear(); }
+        }
+        return messages;
+    }
+
+    private static void RefundThenReply(FakeChatClient chat)
+        => chat.Respond((_, _) => TextThenGatedTool("Rimborso l'ordine 7 dopo la tua conferma.")).Say("Rimborso fatto.");
+
+    [Fact]
+    public async Task After_the_gate_closed_the_message_the_reply_opens_no_paragraph_break()
+    {
+        // BUG-269: the blocking gate closes the message on screen before its banner, so the user reads the explanation
+        // first; the reply after the approval is a new message. It opened with "\n\n", the boundary of BUG-062.
+        var messages = MessagesOf(await ApprovedTurnAsync(RefundThenReply));
+
+        messages.Should().Equal("Rimborso l'ordine 7 dopo la tua conferma.", "Rimborso fatto.");
+    }
+
+    [Fact]
+    public async Task In_the_message_after_an_approval_a_further_tool_call_is_still_a_paragraph_break()
+    {
+        // The new message starts clean once, not for the rest of the turn: BUG-062's boundary still holds inside it.
+        var messages = MessagesOf(await ApprovedTurnAsync(chat => chat
+            .Respond((_, _) => TextThenGatedTool("Rimborso l'ordine 7 dopo la tua conferma."))
+            .Respond((_, _) => TextThenTool("Rimborso fatto."))
+            .Say("Restano 3 ordini aperti.")));
+
+        messages.Should().Equal("Rimborso l'ordine 7 dopo la tua conferma.", "Rimborso fatto.\n\nRestano 3 ordini aperti.");
+    }
+
+    [Fact]
+    public async Task Buffered_for_moderation_the_turn_after_an_approval_keeps_its_paragraph_break()
+    {
+        // Moderated, nothing reached the screen before the banner: the turn is one message, and its two responses
+        // are still two paragraphs.
+        var messages = MessagesOf(await ApprovedTurnAsync(RefundThenReply, o => o.OutputGuardrail = (_, _) => Task.FromResult(true)));
+
+        messages.Should().Equal("Rimborso l'ordine 7 dopo la tua conferma.\n\nRimborso fatto.");
     }
 
     [Fact]

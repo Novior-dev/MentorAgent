@@ -165,7 +165,7 @@ public sealed class RecipeHubTests
     [Fact]
     [Trait("Rule", "recipe.hub")]
     [Trait("Rule", "recipe.element-missing")]
-    public async Task Not_done_in_a_WebAssembly_client_reaches_the_model_and_turns_the_recipe_off()
+    public async Task Not_done_in_a_WebAssembly_client_reaches_the_model_and_an_excluded_element_leaves_the_recipe_on()
     {
         var (app, observer) = await ServerAsync();
         await using var _app = app;
@@ -178,8 +178,58 @@ public sealed class RecipeHubTests
 
         observer.Steps("create_order").Should().Equal(["Allowed/allowed", "Failed/element-missing"]);
         observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).Detail.Should().Be("step 2: excluded");
-        ToolResult(app).Should().Contain("could not be done").And.Contain("now off");
-        app.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("create_order").Should().BeTrue();
+        // BUG-287 — "excluded" is what the client says: a user can set data-mentor-exclude, and it turns nothing off.
+        ToolResult(app).Should().Contain("could not be done").And.Contain("still on");
+        app.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("create_order").Should().BeFalse();
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.hub")]
+    public async Task After_navigate_to_in_the_turn_a_recipe_of_the_page_left_is_not_run()
+    {
+        // BUG-286 — navigate_to sends the client elsewhere; the page its context said is no longer the one shown, and a
+        // model under injection could run the old page's recipe on the new one, whose selectors may match other elements.
+        // What stops it is BUG-276: the old page's actions, its recipes among them, are taken back at once, even for a
+        // call in the same answer of the model. This test keeps that guarantee for recipes.
+        var (app, observer) = await ServerAsync();
+        await using var _app = app;
+        var js = new FakeJs();
+        await using var client = WasmClient(app, js, "http://localhost/recipes/form");
+        app.Chat.Respond((_, _) => new ChatResponse(new ChatMessage(ChatRole.Assistant,
+            [
+                new FunctionCallContent("nav", "navigate_to", new Dictionary<string, object?> { ["url"] = "/orders" }),
+                new FunctionCallContent("order", "create_order", new Dictionary<string, object?> { ["customer"] = "Anna" }),
+            ])))
+            .Say("I could not.");
+
+        await client.GetRequiredService<IMentorOrchestrator>().SendMessageAsync("Go to the orders, then an order for Anna")
+            .WaitAsync(Turn);
+        await FlushAsync(app);
+
+        js.Runs.Should().BeEmpty("the client was never asked to run it");
+        observer.Steps("create_order").Should().NotContain(s => s.StartsWith("Allowed"), "the recipe was no longer an action of the turn");
+        app.Services.GetRequiredService<MentorRecipeRegistry>().IsOff("create_order").Should().BeFalse();
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.hub")]
+    public async Task A_WebAssembly_client_on_another_page_than_the_recipes_runs_nothing_and_answers_wrong_page()
+    {
+        // BUG-286 — the client's own check: what the server checked the route on travels with the steps.
+        var (app, _) = await ServerAsync();
+        await using var _app = app;
+        var js = new FakeJs();
+        await using var client = WasmClient(app, js, "http://localhost/recipes/other");
+        app.Chat.Say("Hello.");
+        await client.GetRequiredService<IMentorOrchestrator>().SendMessageAsync("hello").WaitAsync(Turn);
+        var connection = client.GetRequiredService<Novior.MentorAgent.Blazor.Hub.MentorHubClient>().ConnectionId!;
+
+        var outcome = await RunnerOf(app, connection)
+            .RunAsync([new MentorRecipeStepCall("click", "#save", null, Page: "/recipes/form")], CancellationToken.None)
+            .WaitAsync(Turn);
+
+        outcome.Should().Be(new MentorRecipeOutcome(false, 0, "wrong-page"));
+        js.Runs.Should().BeEmpty("nothing runs on a page the recipe was not offered on");
     }
 
     [Fact]

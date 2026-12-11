@@ -99,7 +99,61 @@ public sealed class ScriptReadyTests : ComponentTestBase
         cut.WaitForAssertion(() => _logs.Warnings.Should().ContainSingle(w => w.Contains("MentorAgent.js did not load")
             && w.Contains("HeadOutlet")), TimeSpan.FromSeconds(3));
         cut.Find(".bm-fab").Click();
+
+        // #2041 — the Warning is written while the rest of the first render still runs on the dispatcher: under load the
+        // click waits behind it, and the panel opens a render later. The same check, given the time to come.
+        cut.WaitForAssertion(() => cut.Find(".bm-root").ClassList.Should().Contain("bm-open",
+            "the widget works without its script's extras"), TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task A_panel_opened_before_the_script_came_opens_the_tour_once_the_script_is_there()
+    {
+        // BUG-270: the tour, started with the panel, asked MentorAgent.flagGet at once; before the script it failed, and the
+        // tour, already checked, stayed closed for the visit.
+        Services.AddSingleton(new ChatWidget.ScriptWaiting(TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(20)));
+        Services.AddSingleton<IMentorTour>(new OneStepTour());
+        Widget.EnableOnboardingTour = true;
+        var ready = JSInterop.SetupVoid("MentorAgent.ready");
+        ready.SetException(NotLoaded());
+        JSInterop.Setup<bool>("MentorAgent.flagGet", "mentoragent.tour.seen").SetResult(false);
+        var cut = Render<ChatWidget>();
+
+        cut.Find(".bm-fab").Click();
+        cut.Find(".bm-root").ClassList.Should().Contain("bm-open", "the panel opens at once, script or not");
+        await UntilAsync(cut, calls => calls.Count(c => c == "MentorAgent.ready") >= 3, "the widget did not ask again");
+        (await CallsAsync(cut)).Should().NotContain("MentorAgent.flagGet", "nothing of the tour is asked of a script that is not there yet");
+
+        ready.SetVoidResult();   // the browser has run the script
+
+        cut.WaitForAssertion(() => cut.FindAll(".bm-tour").Should().ContainSingle("the tour opens once the script is there"),
+            TimeSpan.FromSeconds(5));
+        _logs.Warnings.Should().BeEmpty("the script came in time, and the tour was started");
+    }
+
+    [Fact]
+    public void A_script_that_never_comes_is_said_once_though_the_first_render_and_the_tour_both_wait_for_it()
+    {
+        Services.AddSingleton<IMentorTour>(new OneStepTour());
+        Widget.EnableOnboardingTour = true;
+        JSInterop.SetupVoid("MentorAgent.ready").SetException(NotLoaded());
+        JSInterop.Setup<bool>("MentorAgent.flagGet", "mentoragent.tour.seen")
+            .SetException(new JSException("Could not find 'MentorAgent.flagGet' ('MentorAgent' was undefined)."));
+        var cut = Render<ChatWidget>();
+        cut.Find(".bm-fab").Click();
+
+        cut.WaitForAssertion(() => _logs.Warnings.Should().Contain(w => w.Contains("onboarding tour could not be started")),
+            TimeSpan.FromSeconds(5));
+        _logs.Warnings.Count(w => w.Contains("MentorAgent.js did not load")).Should().Be(1);
         cut.Find(".bm-root").ClassList.Should().Contain("bm-open", "the widget works without its script's extras");
+    }
+
+    private sealed class OneStepTour : IMentorTour
+    {
+        public Task<IReadOnlyList<MentorTourStep>> GetStepsAsync(CancellationToken ct = default) => GetStepsAsync(null, ct);
+
+        public Task<IReadOnlyList<MentorTourStep>> GetStepsAsync(MentorLanguage? language, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<MentorTourStep>>([new MentorTourStep("Welcome", "Hello.")]);
     }
 
     /// <summary>The Warnings the widget logs.</summary>

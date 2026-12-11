@@ -77,6 +77,7 @@ public sealed class A2ACancelTests
             await Until(() => (taskId = app.Logs.Records.Skip(known)
                 .Select(r => Regex.Match(r.Message, @"Task '([0-9a-f]+)' received")).FirstOrDefault(m => m.Success)?.Groups[1].Value) is not null,
                 "the task to be received");
+            await A2ARequestHandlerTests.KnownAsync(client, taskId!, ct);   // Bug 2000: known to the SDK, as a caller gets it
             return taskId!;
         }
 

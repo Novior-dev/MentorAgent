@@ -132,6 +132,14 @@ internal sealed class UniqueCallIdChatClient(IChatClient innerClient, bool renam
 
     private void Renamed(string id, string renamed)
     {
+        // 749 — a provider that gives its calls no id (Google's Gemini) is no model repeating one: every call after the
+        // first is renamed, which is all there is to do, and the warning said nothing anybody could act on.
+        if (id.Length == 0)
+        {
+            logger.LogDebug("[MentorAgent] The provider gave a call no id: it is now {Renamed}.", renamed);
+            return;
+        }
+
         if (Interlocked.Exchange(ref _renamedBefore, 1) == 0)
             logger.LogWarning(
                 "[MentorAgent] The model gave two calls the same id ({Id}): the later one is now {Renamed}, so that " +
