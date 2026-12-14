@@ -37,13 +37,37 @@ public sealed record MentorUsagePoint
 
 /// <summary>
 /// Per-model usage, cost and time series for the admin dashboard (roadmap #9). One entry per distinct
-/// model id seen at runtime — typically the cheap chat model, the strong routing model, and the
-/// embedding model. Cost is populated only when <c>MentorOptions.ModelPricing</c> has an entry for
-/// <see cref="ModelId"/>.
+/// model id and <see cref="Provider"/> seen at runtime — typically the cheap chat model, the strong
+/// routing model, and the embedding model. Cost is populated only when <c>MentorOptions.ModelPricing</c>
+/// has an entry for <see cref="ModelId"/>.
 /// </summary>
 public sealed record MentorModelUsage
 {
     public required string ModelId { get; init; }
+
+    /// <summary>
+    /// The provider of the client that served <see cref="ModelId"/>, as that client names it in its
+    /// <c>ChatClientMetadata.ProviderName</c> or <c>EmbeddingGeneratorMetadata.ProviderName</c>, or
+    /// <see langword="null"/> when the client names none.
+    ///
+    /// <para>
+    /// An entry stands for a model id <b>and</b> a provider: the same <see cref="ModelId"/> is in two
+    /// entries only when two clients report it with two different providers, for example the cheap
+    /// and the strong model on two services with the same deployment name. A call whose client names no
+    /// provider counts in the entry of the one configured model with that id, and so does an entry of
+    /// a snapshot saved before this property existed; with no such model, or two with different
+    /// providers, it counts in the entry with no provider.
+    /// </para>
+    ///
+    /// <para>
+    /// It is the name the client reports, not the service it reaches: the client of
+    /// <c>Microsoft.Extensions.AI.OpenAI</c> names <c>openai</c> for OpenAI and for Azure OpenAI alike,
+    /// so the same id served by both is one entry. Cost is still looked up by <see cref="ModelId"/>
+    /// alone, so two entries with the same id have the same price.
+    /// </para>
+    /// </summary>
+    public string? Provider { get; init; }
+
     public MentorModelKind Kind { get; init; }
 
     public long InputTokens { get; init; }

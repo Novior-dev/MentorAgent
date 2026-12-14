@@ -88,6 +88,7 @@ public sealed class RecipeBrowserTests
             RecipeGridPage.Intermediate.TryRemove(Run, out _);
             RecipeGridPage.FilterIgnored.TryRemove(Run, out _);
             RecipeGridPage.FirstDrawDelay.TryRemove(Run, out _);
+            RecipeGridPage.RowsShift.TryRemove(Run, out _);
             await Browser.DisposeAsync();
             await App.DisposeAsync();
         }
@@ -98,7 +99,7 @@ public sealed class RecipeBrowserTests
     /// later, on a busy machine, made certain.
     /// </param>
     internal static async Task<Site> OpenAsync(MentorRecipe? recipe, string page = "form", IMentorRecipeSource? source = null,
-                                               TimeSpan? firstDraw = null)
+                                               TimeSpan? firstDraw = null, Action<Novior.MentorAgent.Options.MentorOptions>? configure = null)
     {
         var chat = new FakeChatClient();
         var observer = new RecordingActionObserver();
@@ -117,6 +118,7 @@ public sealed class RecipeBrowserTests
             o.ScanAssemblies = [typeof(TestOrderService).Assembly];
             o.MemoryAutoCapture = false;
             o.CheckAnnouncedActions = false;
+            configure?.Invoke(o);   // story 2036: the pages read from the routes
         });
 
         var app = builder.Build();
@@ -464,6 +466,35 @@ public sealed class RecipeBrowserTests
     }
 
     /// <summary>How long a row step waits for the filter's answer: <c>STILL_MAX</c> of MentorRecipeRunner.js.</summary>
+    [BrowserFact]
+    [Trait("Rule", "recipe.row")]
+    public async Task The_rows_a_grid_draws_again_in_their_order_before_the_filters_answer_are_not_taken_for_it()
+    {
+        // BUG-298: a virtualized grid that measured itself again drew the rows it showed, in their order, while the
+        // filter's answer was coming; the step took them for the answer and scrolled the grid, unfiltered, until it came.
+        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
+        await UntilAsync(site, "document.querySelectorAll('#orders tbody tr td').length > 0", "the grid did not draw its rows");
+        RecipeGridPage.FilterDelay[site.Run] = 1000;
+        RecipeGridPage.RowsShift[site.Run] = true;   // 300 ms after the input, the rows from the second one
+        await site.Browser.EvaluateAsync(
+            "window.firstScroll = null; window.inputAt = 0;"
+            + " document.getElementById('orders').addEventListener('scroll', () => {"
+            + " if (window.firstScroll === null) window.firstScroll = performance.now() - window.inputAt; });"
+            + " document.getElementById('filter').addEventListener('input', () => { window.inputAt = performance.now(); }); true",
+            CancellationToken.None);
+        var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
+
+        (await runner.RunAsync(MentorRecipeRegistry.Steps(OpenOrder(filter: "#filter"), new Dictionary<string, object?> { ["order"] = 280 }),
+            CancellationToken.None)).Should().Be(new MentorRecipeOutcome(true, 2, null));
+
+        (await OpenedAsync(site)).Should().Be(280);
+        var firstScroll = await site.Browser.EvaluateAsync("window.firstScroll", CancellationToken.None);
+        // As in #2097: an answer later than the 5 seconds the step waits for it, on a busy machine, is scrolled for then.
+        if (firstScroll.ValueKind != JsonValueKind.Null)
+            firstScroll.GetDouble().Should().BeGreaterThanOrEqualTo(StillMilliseconds(),
+                "the rows drawn again were not the filter's answer: the step went on waiting for it");
+    }
+
     private static double StillMilliseconds()
     {
         var runner = File.ReadAllText(Path.Combine(RepoFiles.Root, RepoFiles.Abstractions, "wwwroot", "js", "MentorRecipeRunner.js"));
@@ -750,6 +781,13 @@ public sealed class RecipeGridPage : ComponentBase
     internal static readonly ConcurrentDictionary<string, bool> FilterIgnored = new();
 
     /// <summary>
+    /// Runs whose grid draws its rows again 300 ms after the filter is written, before its answer, from the second row:
+    /// the rows shown before, in their order, one gone and one more, as a virtualized grid that measures itself again.
+    /// </summary>
+    internal static readonly ConcurrentDictionary<string, bool> RowsShift = new();
+    private bool _shifted;
+
+    /// <summary>
     /// How long the grid holds its rows after its first render, in milliseconds, for a run: the page is interactive, its
     /// grid has no row yet, as a virtualized grid on a busy machine (Bug 2000).
     /// </summary>
@@ -775,7 +813,7 @@ public sealed class RecipeGridPage : ComponentBase
 
     private IQueryable<Line> Items => _drawing || _held ? Enumerable.Empty<Line>().AsQueryable()
         : string.IsNullOrWhiteSpace(_filter) || FilterIgnored.ContainsKey(Run)
-        ? All
+        ? (_shifted ? All.Skip(1) : All)
         : All.Where(l => l.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) == _filter.Trim());
 
     protected override void OnInitialized() => _held = FirstDrawDelay.ContainsKey(Run);
@@ -809,6 +847,12 @@ public sealed class RecipeGridPage : ComponentBase
             {
                 _renders++;
                 await Task.Yield();   // the render at the first await: the grid's class changes, its rows do not
+            }
+            if (RowsShift.ContainsKey(Run))
+            {
+                await Task.Delay(300);
+                _shifted = true;
+                StateHasChanged();
             }
             if (FilterDelay.TryGetValue(Run, out var delay)) await Task.Delay(delay);
             _filter = e.Value?.ToString() ?? "";

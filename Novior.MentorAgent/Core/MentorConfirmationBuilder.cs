@@ -70,6 +70,14 @@ internal sealed class MentorConfirmationBuilder
     internal IReadOnlyDictionary<MethodInfo, MentorConfirmationChoice>? SessionConfirmations { get; set; }
 
     /// <summary>
+    /// Story 2215 — what the governor answered about the confirmation of the tools of the MCP servers the application
+    /// consumes as the session was built, by the tool's name, when it answered other than
+    /// <see cref="MentorConfirmationChoice.Code"/>: what the session marks, forces and offers them by, as
+    /// <see cref="SessionConfirmations"/> for an action. Set by the orchestrator; null without a governor.
+    /// </summary>
+    internal IReadOnlyDictionary<string, MentorConfirmationChoice>? McpSessionConfirmations { get; set; }
+
+    /// <summary>
     /// Returns <see langword="true"/> when the tool must be confirmed by the user before it runs: what the code
     /// declares, or what the governor answered for this session (story 1547).
     /// Always <see langword="false"/> when <see cref="MentorOptions.RequireConfirmation"/> is off, so
@@ -90,8 +98,7 @@ internal sealed class MentorConfirmationBuilder
     {
         if (!_options.RequireConfirmation) return false;
 
-        // The tools of the MCP servers the application consumes are their server's to gate, not the governor's.
-        var session = _externalApproval.ContainsKey(toolName) ? MentorConfirmationChoice.Code : SessionChoice(toolName, method);
+        var session = SessionChoice(toolName, method);
         return Asks(session) || Asks(atTheCall);
 
         bool Asks(MentorConfirmationChoice choice) => choice switch
@@ -104,18 +111,29 @@ internal sealed class MentorConfirmationBuilder
 
     /// <summary>Whether the governor answered <see cref="MentorConfirmationChoice.Required"/> for the tool as the session was built.</summary>
     internal bool RequiredForTheSession(string toolName, MethodInfo? method)
-        => !_externalApproval.ContainsKey(toolName) && SessionChoice(toolName, method) == MentorConfirmationChoice.Required;
+        => SessionChoice(toolName, method) == MentorConfirmationChoice.Required;
 
     /// <summary>Whether the code alone asks for the tool to be confirmed: what a question to the governor carries.</summary>
     internal bool CodeRequiresApproval(string toolName, MethodInfo? method = null)
         => _options.RequireConfirmation && IsDeclaredConfirmationGated(toolName, method);
 
+    /// <summary>
+    /// The governor's answer for the session about the tool's confirmation. Story 2215 — a tool of an MCP server the
+    /// application consumes has its own, by its name, and never an action's: it has no method, and a server's tool with
+    /// the name of an action is left out of the session (BUG-246, BUG-295).
+    /// </summary>
     private MentorConfirmationChoice SessionChoice(string toolName, MethodInfo? method)
-        => SessionConfirmations is { Count: > 0 } governed
-           && Discovery.Called(toolName, method) is { } action
-           && governed.TryGetValue(action.Method, out var choice)
+    {
+        if (method is null && McpSessionConfirmations is { Count: > 0 } mcp && mcp.TryGetValue(toolName, out var mcpChoice))
+            return mcpChoice;
+        if (_externalApproval.ContainsKey(toolName)) return MentorConfirmationChoice.Code;
+
+        return SessionConfirmations is { Count: > 0 } governed
+               && Discovery.Called(toolName, method) is { } action
+               && governed.TryGetValue(action.Method, out var choice)
             ? choice
             : MentorConfirmationChoice.Code;
+    }
 
     /// <summary>
     /// Whether the application DECLARES the tool as needing a person's confirmation —

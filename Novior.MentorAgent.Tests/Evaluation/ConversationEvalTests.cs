@@ -409,7 +409,9 @@ public sealed class ConversationEvalTests
         {
             o.MemoryAutoCapture = false;
             o.CheckAnnouncedActions = true;
-            o.ClassifierChatClient = new FakeChatClient().Say("CLAIMED");
+            // The classifier names an action the turn did not call: after reads only, a verdict with no tool asks for
+            // nothing more (BUG-264).
+            o.ClassifierChatClient = new FakeChatClient().Say("CLAIMED mark_order_reviewed");
         });
         host.Chat!.CallTool("count_open_orders").Say("Sono stati consegnati 2 ordini.")
             .Say("Gli ordini consegnati sono 2; nessuna azione è stata fatta.");

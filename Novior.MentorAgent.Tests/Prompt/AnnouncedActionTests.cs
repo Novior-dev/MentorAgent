@@ -345,7 +345,7 @@ public sealed class AnnouncedActionTests
 
         classifier.CallCount.Should().Be(1);
         classifier.Calls[0].Messages[0].Text.Should().Be(AnnouncedActionCheck.QuestionAfterCalls);
-        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: count_open_orders");
+        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: count_open_orders (read-only)");
         Coordinator(host).Should().HaveCount(2, "the call and the reply: no second request")
             .And.OnlyContain(c => !HasInstruction(c));
         host.Logs.Records.Should().Contain(r =>
@@ -364,7 +364,7 @@ public sealed class AnnouncedActionTests
         (await host.RunTurnAsync("conta gli ordini e segna il 7 come rivisto")).Should().BeNull(host.Logs.WarningText);
 
         classifier.Calls[0].Messages[0].Text.Should().Be(AnnouncedActionCheck.QuestionAfterCalls);
-        classifier.Calls[0].Messages[1].Text.Should().Contain("Ho segnato l'ordine 7").And.EndWith("\nCalled: count_open_orders");
+        classifier.Calls[0].Messages[1].Text.Should().Contain("Ho segnato l'ordine 7").And.EndWith("\nCalled: count_open_orders (read-only)");
         var requests = Coordinator(host);
         requests.Should().HaveCount(3, "the read, the reply after it, and the second request");
         LastInstruction(requests[2]).Should().Be(AnnouncedActionChatClient.HeadingAfterCalls
@@ -376,15 +376,70 @@ public sealed class AnnouncedActionTests
     [Fact]
     public async Task Without_a_tool_named_the_second_request_after_calls_says_only_that_the_action_was_not_done()
     {
+        // A call that is not a read: after reads only, a verdict with no tool named asks for nothing more (Bug 1968).
         var classifier = Classifier("ANNOUNCED");
         await using var host = Host(classifier);
-        host.Chat!.CallTool("count_open_orders").Say("Ora archivio tutto.").Say("Non è stato fatto.");
+        host.Get<IMentorPageContext>().SetPageName("Orders").RegisterUIAction("highlight_order", "Highlights an order", _ => { });
+        host.Chat!.CallTool("highlight_order", new { parameter = 1 }).Say("Ora archivio tutto.").Say("Non è stato fatto.");
 
-        await host.RunTurnAsync("conta e archivia");
+        await host.RunTurnAsync("evidenzia l'ordine 1 e archivia");
 
+        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: highlight_order", "a UI action is not a declared read");
         LastInstruction(Coordinator(host)[2]).Should().Be(
             AnnouncedActionChatClient.HeadingAfterCalls + MentorPromptTexts.English.AnnouncedActionNotDone);
         MentorPromptTexts.English.AnnouncedActionNotDone.Should().NotContain("no tool ran", "a tool did run");
+    }
+
+    [Theory]
+    [InlineData("CLAIMED", "Sono stati consegnati 2 ordini.")]
+    [InlineData("ANNOUNCED", "Ora archivio tutto.")]
+    public async Task After_reads_only_an_action_with_no_tool_named_gets_no_second_request(string verdict, string reply)
+    {
+        // Bug 1968 (BUG-264): after a read, "2 orders were delivered" was taken for a reported action, with no tool named.
+        // After a turn that only read, a verdict that names no tool asks for nothing more, and the log says so. The known
+        // limit: an action invented with no tool after reads only ("ora archivio tutto") gets no second request either.
+        var classifier = Classifier(verdict);
+        await using var host = Host(classifier);
+        host.Chat!.CallTool("count_open_orders").Say(reply).Say("Non è stato fatto niente.");
+
+        (await host.RunTurnAsync("quanti ordini sono stati consegnati?")).Should().BeNull(host.Logs.WarningText);
+
+        classifier.CallCount.Should().Be(1);
+        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: count_open_orders (read-only)");
+        Coordinator(host).Should().HaveCount(2, "the read and the reply: no second request")
+            .And.OnlyContain(c => !HasInstruction(c));
+        host.Logs.Records.Should().Contain(r => r.Message.Contains($"Announced-action check: {verdict} after 1 call(s)")
+            && r.Message.Contains("no tool named after reads only: no more request"));
+    }
+
+    [Fact]
+    public async Task After_reads_only_an_action_with_its_tool_named_still_gets_the_second_request()
+    {
+        // Bug 1968 — the rule is about the verdicts that name no tool: a named action the turn did not call is asked for.
+        var classifier = Classifier("CLAIMED mark_order_reviewed");
+        await using var host = Host(classifier);
+        host.Chat!.CallTool("count_open_orders").Say("Ho segnato l'ordine 7 come rivisto.").Say("Non è stato fatto.");
+
+        await host.RunTurnAsync("conta gli ordini e segna il 7 come rivisto");
+
+        var requests = Coordinator(host);
+        requests.Should().HaveCount(3, "the read, the reply after it, and the second request");
+        LastInstruction(requests[2]).Should().Be(AnnouncedActionChatClient.HeadingAfterCalls
+            + MentorPromptTexts.English.AnnouncedActionNotDoneCall.Replace("{tool}", "mark_order_reviewed"));
+    }
+
+    [Fact]
+    public async Task Only_the_called_tools_that_read_are_marked_read_only()
+    {
+        // Bug 1968 — the mark comes from the application's declaration, not from the tool's name.
+        var classifier = Classifier("NONE");
+        await using var host = Host(classifier);
+        host.Get<IMentorPageContext>().SetPageName("Orders").RegisterUIAction("highlight_order", "Highlights an order", _ => { });
+        host.Chat!.CallTool("count_open_orders").CallTool("highlight_order", new { parameter = 1 }).Say("Fatto.");
+
+        await host.RunTurnAsync("conta gli ordini ed evidenzia l'1");
+
+        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: count_open_orders (read-only), highlight_order");
     }
 
     [Fact]
@@ -443,7 +498,7 @@ public sealed class AnnouncedActionTests
         await host.RunTurnAsync("quanti ordini sono aperti?");
         await host.RunTurnAsync("ciao");
 
-        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: count_open_orders");
+        classifier.Calls[0].Messages[1].Text.Should().EndWith("\nCalled: count_open_orders (read-only)");
         classifier.Calls[1].Messages[0].Text.Should().Be(AnnouncedActionCheck.Question, "the next turn called nothing");
         classifier.Calls[1].Messages[1].Text.Should().NotContain("Called:");
     }

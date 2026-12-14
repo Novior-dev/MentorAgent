@@ -279,6 +279,16 @@ internal sealed class TestNavigationManager : NavigationManager
     /// <summary>Moves the "current" URI without recording it, to set up a starting page.</summary>
     internal void StartAt(string relativeUri) => Uri = ToAbsoluteUri(relativeUri).ToString();
 
+    /// <summary>
+    /// Story 2036 - the browser says it reached <paramref name="relativeUri"/>, as Blazor Server's does after a navigation:
+    /// the URI moves and <see cref="NavigationManager.LocationChanged"/> is raised.
+    /// </summary>
+    internal void Arrive(string relativeUri)
+    {
+        Uri = ToAbsoluteUri(relativeUri).ToString();
+        NotifyLocationChanged(isInterceptedLink: false);
+    }
+
     protected override void NavigateToCore(string uri, bool forceLoad)
     {
         Navigations.Add(uri);

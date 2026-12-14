@@ -241,6 +241,63 @@ public sealed class ObservationBrowserTests
     }
 
     [BrowserFact]
+    [Trait("Rule", "page.observe-repeated")]
+    public async Task Two_buttons_of_a_form_named_by_their_data_mentor_id_are_two_elements_and_add_nothing_to_their_scan_BUG_301()
+    {
+        // BUG-301 — Save and Cancel of a form share their place: without the positions among siblings, "… > form > button"
+        // is found twice, and the observation read them as a structure that repeats, one element with no label whose
+        // selector finds both, added beside the two buttons on a page the scan had read.
+        var (app, browser) = await OpenAsync("buttons", PageOf("""
+            <form name="order">
+              <button type="button" data-mentor-id="order.save">Save</button>
+              <button type="button" data-mentor-id="order.cancel">Cancel</button>
+            </form>
+            <section><button type="button">Print</button><button type="button">Export</button></section>
+            <ul><li><a href="/r/1">RECORD One</a></li><li><a href="/r/2">RECORD Two</a></li><li><a href="/r/3">RECORD Three</a></li></ul>
+            """));
+        await using var _ = app;
+        await using var __ = browser;
+
+        var reports = await UntilAsync(browser, r => Selectors(r).Any(s => s.EndsWith(" > a")));
+
+        // The scan reads the same page with the same reader, not in observation: a manifest with what it says of the form.
+        var scanned = await browser.EvaluateAsync(
+            "import('/js/MentorPageReader.js').then(m => JSON.stringify(m.read().filter(e => e.form === 'order')"
+            + ".map(e => ({ element: e.element, label: e.label, type: e.type, form: e.form, selector: e.selector }))))",
+            CancellationToken.None);
+        var manifest = $$"""{ "version": 1, "pages": [ { "route": "/l1/home", "scannedAt": "2026-12-10T09:00:00Z", "elements": {{scanned.GetString()}} } ] }""";
+        var options = new MentorOptions { AppName = "L6", ScanAssemblies = [] };
+        options.AutoMentor.Enabled = true;
+        options.AutoMentor.PageAssemblies = [typeof(ObservationBrowserTests).Assembly];
+        var directory = new MentorPageDirectory(Microsoft.Extensions.Options.Options.Create(options), NullLogger<MentorPageDirectory>.Instance)
+        {
+            OpenManifest = () => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(manifest)),
+        };
+        directory.Observe("/l1/home", Sent(reports), 1, 1);
+        directory.Observe("/l1/home", Sent(reports), 2, 1);
+        var home = directory.Pages().Single(p => p.Route == "/l1/home");
+        home.Scan!.Elements.Select(e => e.Label).Should().BeEquivalentTo(["Save", "Cancel"]);
+        home.Observed.Select(e => e.Selector).Should().NotContain(s => s.EndsWith("form > button"),
+            "the scan read the two buttons: the observation adds nothing beside them");
+        home.Observed.Should().NotBeEmpty("what the scan did not read is still added");
+
+        // In the browser: each button the developer named is an element of its own, with its label and the scan's selector.
+        var selectors = Selectors(reports).Distinct().ToList();
+        var found = await browser.EvaluateAsync(
+            "JSON.stringify(" + JsonSerializer.Serialize(selectors) + ".map(s => Array.from(document.querySelectorAll(s)).map(e => e.textContent.trim()).join('|')))",
+            CancellationToken.None);
+        var texts = selectors.Zip(JsonSerializer.Deserialize<string[]>(found.GetString()!)!).ToDictionary(p => p.First, p => p.Second);
+        texts.Values.Should().Contain(["Save", "Cancel"]).And.NotContain("Save|Cancel");
+        texts.Values.Should().Contain("Print|Export", "two buttons with no name of their own still share their place: the cost of the rule")
+            .And.Contain("RECORD One|RECORD Two|RECORD Three", "a list is still read once");
+        var named = new[] { texts.Single(p => p.Value == "Save").Key, texts.Single(p => p.Value == "Cancel").Key };
+        named.Should().BeEquivalentTo(home.Scan.Elements.Select(e => e.Selector), "the observation names them as the scan does");
+        Elements(reports).Where(e => named.Contains(e.GetProperty("selector").GetString()))
+            .Select(e => e.GetProperty("label").GetString()).Should().BeEquivalentTo(["Save", "Cancel"]);
+        reports.GetRawText().Should().NotContain("RECORD", "the list's labels stay in the browser");
+    }
+
+    [BrowserFact]
     [Trait("Rule", "page.observe-private")]
     public async Task An_observed_selector_carries_no_id_name_test_id_class_or_label_of_the_page_and_still_finds_its_element()
     {

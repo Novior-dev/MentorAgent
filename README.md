@@ -39,7 +39,9 @@ Ollama, any provider that offers one.
 MentorAgent is built on Microsoft Agent Framework, which gives agents, workflows and the protocols. MentorAgent adds
 what an application needs around them: roles declared on each method and checked on every call, a confirmation
 before an action changes data, a ready-made chat widget for Blazor and MAUI, and the same methods served over MCP
-and A2A under the same rules. More in
+and A2A under the same rules. It builds on `Microsoft.Agents.AI` and `Microsoft.Agents.AI.Workflows` 1.28.0 and
+`Microsoft.Extensions.AI` 11.0.1, and uses their types as they are, with no fork and no change: you give it the
+`IChatClient` or the `AIAgent` you already have. More in
 [MentorAgent and Microsoft Agent Framework](https://mentoragent.net/blog/mentoragent-and-microsoft-agent-framework).
 
 ## Which package
@@ -84,7 +86,9 @@ public class OrderService
 ```
 
 Ask the widget to cancel an order: the assistant offers `CancelOrderAsync` only to a signed-in user with the
-`Manager` role, and runs it only after that user confirms in the widget.
+`Manager` role, and runs it only after that user confirms in the widget. In an app with no sign-in yet nobody has
+that role, so the action is never offered: take `RequiredRoles` out while you try it, and put it back once users sign
+in. How roles and confirmations add up is in [ACTION-RULES.md](ACTION-RULES.md).
 
 ## Start from a template
 
@@ -132,8 +136,9 @@ The template is not a NuGet package yet: install it from a clone.
 - **Action rules:** [ACTION-RULES.md](ACTION-RULES.md) — which methods become actions, and how roles
   and confirmations add up
 - **What changed:** [CHANGELOG.md](CHANGELOG.md)
-- **Run-time promises:** [the API notes](docs/api-notes-1.3.0.md) — YAML agents loaded while the application runs,
-  and the options that may change while it runs
+- **Run-time promises:** in the package README,
+  [YAML agents](Novior.MentorAgent/README.md#declarative-agents-yaml) loaded while the application runs, and
+  [the options that may change while it runs](Novior.MentorAgent/README.md#changing-options-while-the-application-runs)
 
 ## License
 

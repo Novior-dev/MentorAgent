@@ -369,11 +369,11 @@ Unlike Blazor Server (where the widget injects CSS automatically via `<HeadConte
 ```html
 <head>
     ...
-    <link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.6.0" rel="stylesheet" />
+    <link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0" rel="stylesheet" />
 </head>
 <body>
     ...
-    <script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.6.0"></script>
+    <script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0"></script>
 </body>
 ```
 
@@ -768,7 +768,7 @@ Override only when extra clarity is needed:
     parameterHint: "integer: order ID")  // ← manual override
 ```
 
-> **On WebAssembly the AI does not wait for your handler.** The server forwards the call as `UIActionRequested` and reports the action complete as soon as it is sent. The browser then runs the handler and reports nothing back. As a result, an exception in the handler never reaches the model, and `OnUIActionCompleted` can fire before an async handler has finished. Make each action self-contained (load what it needs inside the handler) rather than relying on the model to chain actions that depend on the previous one having finished. (On Blazor Server, where the handler runs in-process, async handlers are awaited.)
+> **On WebAssembly the AI waits for your handler** (from 1.7.0). The server forwards the call as `UIActionRun`, the browser runs the handler, and the client sends the outcome back. The action is executed once the handler has finished, and failed when it threw: the model reads that it failed, and the action observers get the type of the exception, never its message. A handler that has not finished within 30 seconds fails the action, and the turn goes on. Up to 1.6.0 the server reported the action complete as soon as it was sent. (On Blazor Server, where the handler runs in-process, async handlers are awaited as before.)
 
 ---
 
@@ -845,7 +845,7 @@ Override only when extra clarity is needed:
 
 - **Page context** (page name, data, UI action descriptions, and the path of the page shown without its query or fragment) is sent to the server before every message via `UpdatePageContext`.
 - **Recipes of the page** that the server asks to run arrive as `RecipeRequested`: the client runs them in the page with the runner of Novior.MentorAgent.Abstractions and answers with `POST /mentor/recipe-result` (HTTP, for the same reason as Stop below), to the hub's origin with the hub's bearer token. The model waits for that answer.
-- **UI action invocations** arrive from the server as `UIActionRequested` and are executed locally in the browser by `WasmMentorStateService`.
+- **UI action invocations** arrive from the server as `UIActionRun` and are executed locally in the browser by `WasmMentorStateService`, which sends the outcome back with `POST /mentor/ui-action-result`.
 - **Confirmation dialogs** (HITL) are shown inline by `ChatWidget`. The response is sent via `POST /mentor/approve?actionId=...&approved=true|false` (HTTP) — **not** via a hub method. SignalR processes hub messages sequentially per connection, so calling `RespondToApproval` via hub while `SendMessage` is awaiting would deadlock. `WasmMentorStateService` sends it to the hub's origin with the hub's bearer token — see [Stop and confirmations](#stop-and-confirmations--plain-http-to-the-hubs-server).
 - **Stop** (cancelling an in-flight turn) is sent via `POST /mentor/cancel?connectionId=...` (HTTP) — **not** via the `CancelRequest` hub method, for the same sequential-dispatch reason: while `SendMessage` is streaming, SignalR cannot dispatch another hub invocation on that connection, so the hub call would only run *after* the turn it was meant to abort. `WasmMentorOrchestrator` sends it the same way as the approval: to the hub's origin, with the hub's bearer token.
 - **UI actions after `navigate_to`**: the server does not wait for the new page (nothing on a hub connection can call `SignalReady`); the page's actions reach the model with the next `UpdatePageContext`, on the user's next message.

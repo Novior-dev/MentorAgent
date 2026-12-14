@@ -727,10 +727,23 @@ internal sealed class MentorAgentUIMiddleware
             return MentorUtils.ToolError(notDone.Message);
         }
         catch (MentorUIActionFailedException failed)
+            when (failed.Handler is OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            // Story 1863: Stop while the page of a hub client had not answered the action yet. The wait ends with the
+            // turn, and the action is stopped, as any other stopped by the user.
+            _logger.LogDebug("[MentorAgent] UI action '{Name}' was cancelled while the browser had not answered.", toolName);
+            if (_options.EnableActionFeedback && !call.PageAction)
+                _state.NotifyActionCompleted(toolName);
+            Decide(call, MentorActionOutcome.Stopped, StopReason);
+            return MentorUtils.ToolStopped(L.Get("stop.request"), Lang);
+        }
+        catch (MentorUIActionFailedException failed)
         {
             // BUG-241: a UI action whose handler threw failed. The widget shows it as before, with its own start and no
             // end, and no line of the gate's; the model gets the app's message, else the handler's (OnException).
-            Decide(call, MentorActionOutcome.Failed, MentorActionReasons.Exception, exceptionType: failed.Handler.GetType().FullName);
+            // Story 1863: one that threw in the browser of a hub client is recorded with the type the client sent.
+            Decide(call, MentorActionOutcome.Failed, MentorActionReasons.Exception,
+                exceptionType: failed.Handler is MentorUIActionClientException client ? client.ClientType : failed.Handler.GetType().FullName);
             return MentorUtils.ToolError(AppMessage(failed.Handler) ?? failed.Handler.Message);
         }
         catch (Exception ex)
@@ -863,10 +876,28 @@ internal sealed class MentorAgentUIMiddleware
 
     /// <summary>
     /// Story 760 — the roles of the tools of the MCP servers the coordinator was built with, by the tool's name, from their
-    /// server's <c>Tools</c>: what <see cref="GetRequiredRoles"/> gives for a tool that is not an action. Set by the
-    /// orchestrator with <see cref="McpServerOfTool"/>.
+    /// server's <c>Tools</c>: the code's, which the governor answers in place of (story 2215). Set by the orchestrator with
+    /// <see cref="McpServerOfTool"/>.
     /// </summary>
     internal IReadOnlyDictionary<string, string[]>? McpRolesOfTool { get; set; }
+
+    /// <summary>
+    /// Story 2215 — the roles the governor gave the tools of the MCP servers the coordinator was built with, as the session
+    /// was built, by the tool's name, in place of their server's <c>Tools</c>: what the session offers them by, as
+    /// <see cref="SessionRoles"/> for an action. Set by the orchestrator; null without a governor.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string[]>? McpSessionRoles { get; set; }
+
+    /// <summary>
+    /// Story 2215 — the roles this session gives a tool of an MCP server: the governor's as the session was built
+    /// (<see cref="McpSessionRoles"/>), else its server's <c>Tools</c>. None for a tool that has neither.
+    /// </summary>
+    internal string[] McpToolRoles(string toolName)
+        => McpSessionRoles is { } governed && governed.TryGetValue(toolName, out var given) ? given : McpCodeRoles(toolName);
+
+    /// <summary>The roles a tool of an MCP server requires by the code: its server's <c>Tools</c> (story 760).</summary>
+    private string[] McpCodeRoles(string toolName)
+        => McpRolesOfTool is { } mcp && mcp.TryGetValue(toolName, out var roles) ? roles : [];
 
     /// <summary>
     /// BUG-272 — the tool names of the teams this session was built with, the code's and those of the
@@ -988,11 +1019,40 @@ internal sealed class MentorAgentUIMiddleware
     /// </summary>
     internal MentorActionRequest OfferRequest(AIFunction function, ClaimsPrincipal? user, string? agentName,
         bool pageAction = false, MentorAgentKind agentKind = MentorAgentKind.Coordinator)
+        => pageAction
+            ? new()
+            {
+                Stage                = MentorActionStage.Offer,
+                ToolName             = function.Name,
+                Description          = string.IsNullOrWhiteSpace(function.Description) ? null : function.Description,
+                User                 = user,
+                Surface              = Turn?.Surface ?? MentorActionSurface.InProcess,
+                AgentKind            = agentKind,
+                AgentName            = agentName,
+                SessionId            = Session?.Id,
+                TurnId               = Turn?.TurnId,
+                PageName             = PageName(),
+                Kind                 = MentorActionKind.UI,
+                Provenance           = ProvenanceOf(function.Name, agentKind, pageAction: true).Provenance,
+                ProvenanceName       = ProvenanceOf(function.Name, agentKind, pageAction: true).Name,
+                RequiredRoles        = [.. UIActionTools.RecipeOf(function)?.Roles ?? []],
+                RequiresConfirmation = UIActionTools.RecipeOf(function)?.RequiresConfirmation == true,
+                Services             = _services ?? MentorConfirmationBuilder.EmptyServices.Instance,
+            }
+            : OfferRequest(function.Name, function.Description, function.UnderlyingMethod, user, agentName, agentKind);
+
+    /// <summary>
+    /// What the policies are asked about one of an agent's tools that is not a UI action of the page, by its name, its
+    /// description and the method it was built from (none for a tool of an MCP server): the roles and the confirmation
+    /// the session gives it. Story 1879 — what an evaluation of the gate asks too, which has the actions and not their tools.
+    /// </summary>
+    internal MentorActionRequest OfferRequest(string toolName, string? description, MethodInfo? method, ClaimsPrincipal? user,
+        string? agentName, MentorAgentKind agentKind = MentorAgentKind.Coordinator)
         => new()
         {
             Stage                = MentorActionStage.Offer,
-            ToolName             = function.Name,
-            Description          = string.IsNullOrWhiteSpace(function.Description) ? null : function.Description,
+            ToolName             = toolName,
+            Description          = string.IsNullOrWhiteSpace(description) ? null : description,
             User                 = user,
             Surface              = Turn?.Surface ?? MentorActionSurface.InProcess,
             AgentKind            = agentKind,
@@ -1000,13 +1060,11 @@ internal sealed class MentorAgentUIMiddleware
             SessionId            = Session?.Id,
             TurnId               = Turn?.TurnId,
             PageName             = PageName(),
-            Kind                 = pageAction ? MentorActionKind.UI : MentorActionKind.Server,
-            Provenance           = ProvenanceOf(function.Name, agentKind, pageAction).Provenance,
-            ProvenanceName       = ProvenanceOf(function.Name, agentKind, pageAction).Name,
-            RequiredRoles        = pageAction ? [.. UIActionTools.RecipeOf(function)?.Roles ?? []] : GetRequiredRoles(function.Name, function.UnderlyingMethod),
-            RequiresConfirmation = pageAction
-                ? UIActionTools.RecipeOf(function)?.RequiresConfirmation == true
-                : _confirmations.RequiresApproval(function.Name, function.UnderlyingMethod),
+            Kind                 = MentorActionKind.Server,
+            Provenance           = ProvenanceOf(toolName, agentKind, pageAction: false).Provenance,
+            ProvenanceName       = ProvenanceOf(toolName, agentKind, pageAction: false).Name,
+            RequiredRoles        = GetRequiredRoles(toolName, method),
+            RequiresConfirmation = _confirmations.RequiresApproval(toolName, method),
             Services             = _services ?? MentorConfirmationBuilder.EmptyServices.Instance,
         };
 
@@ -1035,21 +1093,57 @@ internal sealed class MentorAgentUIMiddleware
         };
 
     /// <summary>
-    /// Whether the action a call runs is on (story 1549): what the code says, or the application's governor. Null when
-    /// it is, or when the call is not to one of the application's discovered actions — an MCP tool, a team's tool,
-    /// MentorAgent's own — which the governor does not decide. Otherwise the call's last decision and what the model
-    /// reads: off (<see cref="MentorActionReasons.Disabled"/>), the governor failed
-    /// (<see cref="MentorActionReasons.GovernorFailed"/>), or the turn was stopped while it was asked.
+    /// Story 2215 — what the governor is asked about a tool of an MCP server the coordinator was built with, as the session
+    /// builds its tools: the coordinator's offer, with the code's roles and confirmation — the tool's rules in its
+    /// server's <c>Tools</c>, then the server's <c>RequiresConfirmation</c> — and the server in the provenance.
+    /// </summary>
+    internal MentorActionRequest McpOfferRequest(AIFunction tool, ClaimsPrincipal? user, string? agentName)
+        => McpOfferRequest(tool.Name, tool.Description, user, agentName);
+
+    /// <summary>
+    /// Story 1879 — <see cref="McpOfferRequest(AIFunction, ClaimsPrincipal?, string?)"/> by the tool's name and its server's
+    /// description of it: what an evaluation of the gate asks, which has the servers' tools and not the session's.
+    /// </summary>
+    internal MentorActionRequest McpOfferRequest(string toolName, string? description, ClaimsPrincipal? user, string? agentName)
+        => OfferRequest(toolName, description, method: null, user, agentName) with
+        {
+            RequiredRoles        = McpCodeRoles(toolName),
+            RequiresConfirmation = _confirmations.CodeRequiresApproval(toolName),
+        };
+
+    /// <summary>
+    /// What the code says about the tool a call runs, which the governor answers in place of: one of the application's
+    /// discovered actions, as declared (stories 1549, 1546), or (story 2215) a tool of an MCP server the coordinator was
+    /// built with — on, with the roles of its server's <c>Tools</c>. Null for any other call — a UI action of the page, a
+    /// team's tool, MentorAgent's own — which the governor does not decide.
+    /// </summary>
+    private CodeWord? CodeOf(GateCall call)
+    {
+        if (Discovered(call) is { } action) return new CodeWord(action.EnabledByDefault, action.RequiredRoles);
+        if (!call.PageAction && IsMcpTool(call)) return new CodeWord(true, McpCodeRoles(call.ToolName));
+        return null;
+    }
+
+    /// <summary>What the code says about a tool the governor decides: whether it ships on, and the roles it requires.</summary>
+    private readonly record struct CodeWord(bool EnabledByDefault, string[] RequiredRoles);
+
+    /// <summary>
+    /// Whether the action a call runs is on (story 1549): what the code says, or the application's governor. Story 2215 —
+    /// a tool of an MCP server the coordinator was built with too, which the code ships on. Null when it is, or when the
+    /// call is to neither — a UI action of the page, a team's tool, MentorAgent's own — which the governor does not
+    /// decide. Otherwise the call's last decision and what the model reads: off
+    /// (<see cref="MentorActionReasons.Disabled"/>), the governor failed (<see cref="MentorActionReasons.GovernorFailed"/>),
+    /// or the turn was stopped while it was asked.
     /// </summary>
     internal async ValueTask<OffCall?> CheckEnabledAsync(GateCall call, IEnumerable<KeyValuePair<string, object?>>? arguments,
         CancellationToken ct)
     {
-        if (Discovered(call) is not { } action) return null;
+        if (CodeOf(call) is not { } code) return null;
 
         GovernorAnswer answer;
         if (Governance is not { Any: true } governance)
         {
-            if (action.EnabledByDefault) return null;
+            if (code.EnabledByDefault) return null;
             answer = new(false);
             call.User ??= await ReadUserForDecisionsAsync(ct);
         }
@@ -1060,7 +1154,7 @@ internal sealed class MentorAgentUIMiddleware
             {
                 answer = await governance.IsEnabledAsync(
                     GovernorRequest(call, arguments),
-                    action.EnabledByDefault, ct);
+                    code.EnabledByDefault, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -1080,15 +1174,16 @@ internal sealed class MentorAgentUIMiddleware
 
     /// <summary>
     /// The roles the governor gives the action a call runs (story 1546), asked before every role check, with the code's
-    /// roles in the request: the governor's list, or the code's when it gives none. Null roles, and nothing asked, without
-    /// a governor or for a call that is not to one of the application's discovered actions: the check then reads the
-    /// session's (<see cref="GetRequiredRoles"/>). When the governor fails, or the turn is stopped while it is asked, the
-    /// call's last decision and what the model reads.
+    /// roles in the request: the governor's list, or the code's when it gives none. Story 2215 — for a tool of an MCP
+    /// server the coordinator was built with too, whose code's roles are its server's <c>Tools</c>. Null roles, and
+    /// nothing asked, without a governor or for a call to neither: the check then reads the session's
+    /// (<see cref="GetRequiredRoles"/>). When the governor fails, or the turn is stopped while it is asked, the call's last
+    /// decision and what the model reads.
     /// </summary>
     internal async ValueTask<(string[]? Roles, bool FromOutside, OffCall? Refusal)> GovernedRolesAsync(GateCall call,
         IEnumerable<KeyValuePair<string, object?>>? arguments, CancellationToken ct)
     {
-        if (Governance is not { Any: true } governance || Discovered(call) is not { } action)
+        if (Governance is not { Any: true } governance || CodeOf(call) is not { } code)
             return (null, false, null);
 
         call.User ??= await ReadUserAsync(ct);
@@ -1096,7 +1191,7 @@ internal sealed class MentorAgentUIMiddleware
         try
         {
             answer = await governance.RequiredRolesAsync(
-                GovernorRequest(call, arguments) with { RequiredRoles = action.RequiredRoles },
+                GovernorRequest(call, arguments) with { RequiredRoles = code.RequiredRoles },
                 ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1109,19 +1204,21 @@ internal sealed class MentorAgentUIMiddleware
             return (null, false, new(MentorActionOutcome.PolicyFailed, MentorActionReasons.GovernorFailed,
                 L.Get("action.stopped.rule.failed"), answer.ExceptionType));
 
-        return (answer.Roles ?? action.RequiredRoles, answer.Roles is not null, null);
+        return (answer.Roles ?? code.RequiredRoles, answer.Roles is not null, null);
     }
 
     /// <summary>
     /// The governor's answer about the confirmation of the action a call runs (story 1547), asked after the roles, with
-    /// the call's roles and the code's confirmation in the request. <see cref="MentorConfirmationChoice.Code"/>, and
-    /// nothing asked, without a governor or for a call that is not to one of the application's discovered actions. When
-    /// the governor fails, or the turn is stopped while it is asked, the call's last decision and what the model reads.
+    /// the call's roles and the code's confirmation in the request. Story 2215 — for a tool of an MCP server the
+    /// coordinator was built with too, whose code's confirmation is its rule in its server's <c>Tools</c>, then the
+    /// server's <c>RequiresConfirmation</c>. <see cref="MentorConfirmationChoice.Code"/>, and nothing asked, without a
+    /// governor or for a call to neither. When the governor fails, or the turn is stopped while it is asked, the call's
+    /// last decision and what the model reads.
     /// </summary>
     internal async ValueTask<(MentorConfirmationChoice Choice, OffCall? Refusal)> GovernedConfirmationAsync(GateCall call,
         IEnumerable<KeyValuePair<string, object?>>? arguments, CancellationToken ct)
     {
-        if (Governance is not { Any: true } governance || Discovered(call) is null)
+        if (Governance is not { Any: true } governance || CodeOf(call) is null)
             return (MentorConfirmationChoice.Code, null);
 
         call.User ??= await ReadUserAsync(ct);
@@ -1526,6 +1623,19 @@ internal sealed class MentorAgentUIMiddleware
     // -- Auth helpers ----------------------------------------------------------
 
     /// <summary>
+    /// Story 1879 — whether <paramref name="user"/> may run an action that requires <paramref name="requiredRoles"/>, as
+    /// the gate decides it once it has read the user: <see cref="MentorActionReasons.Allowed"/> when it requires none or the
+    /// user holds one of them, <see cref="MentorActionReasons.LoginRequired"/> for nobody signed in,
+    /// <see cref="MentorActionReasons.RoleMissing"/> otherwise. The rule <see cref="CheckRolesAsync"/> and an evaluation of
+    /// the gate (<see cref="Core.MentorGatePreview"/>) both follow.
+    /// </summary>
+    internal static string RolesReason(IReadOnlyList<string> requiredRoles, ClaimsPrincipal? user)
+        => requiredRoles.Count == 0 ? MentorActionReasons.Allowed
+           : user?.Identity?.IsAuthenticated != true ? MentorActionReasons.LoginRequired
+           : requiredRoles.Any(user.IsInRole) ? MentorActionReasons.Allowed
+           : MentorActionReasons.RoleMissing;
+
+    /// <summary>
     /// Verifies that the current user has at least one of the required roles.
     /// Returns null if authorized, or an error string if not authorized.
     /// <para>
@@ -1569,16 +1679,16 @@ internal sealed class MentorAgentUIMiddleware
             var state = await _auth.GetAuthenticationStateAsync().WaitAsync(ct);
             var user = state.User;
 
-            // User not authenticated
-            if (user.Identity?.IsAuthenticated != true)
-                return new(L.Get("auth.login.required"), MentorActionReasons.LoginRequired, null, requiredRoles, Logged: false);
-
-            // Role check — having at least one is sufficient
-            if (!requiredRoles.Any(role => user.IsInRole(role)))
-                return new(string.Format(L.Get("auth.role.required"), string.Join(", ", requiredRoles)),
-                           MentorActionReasons.RoleMissing, user, requiredRoles, Logged: false);
-
-            return new(null, MentorActionReasons.Allowed, user, requiredRoles, Logged: false);   // Authorized
+            // Story 1879 — the rule an evaluation of the gate follows too: signed in, then one of the roles.
+            return RolesReason(requiredRoles, user) switch
+            {
+                MentorActionReasons.LoginRequired
+                    => new(L.Get("auth.login.required"), MentorActionReasons.LoginRequired, null, requiredRoles, Logged: false),
+                MentorActionReasons.RoleMissing
+                    => new(string.Format(L.Get("auth.role.required"), string.Join(", ", requiredRoles)),
+                           MentorActionReasons.RoleMissing, user, requiredRoles, Logged: false),
+                _ => new(null, MentorActionReasons.Allowed, user, requiredRoles, Logged: false),   // Authorized
+            };
         }
         catch (Exception ex) when (Origin?.FromAnotherAgent == true)
         {
@@ -1605,16 +1715,17 @@ internal sealed class MentorAgentUIMiddleware
     /// Retrieves the RequiredRoles from the cached discovery result for the specified tool: the called method's
     /// when it is known, else the first copy with that name (BUG-188). Internal so the coordinator offers its
     /// model the actions the gate would let the user run, by the same rule (BUG-200). Story 760 — for a tool of an MCP
-    /// server, the roles its server's <c>Tools</c> gives it (<see cref="McpRolesOfTool"/>).
+    /// server, the roles its server's <c>Tools</c> gives it, or (story 2215) the governor's for the session
+    /// (<see cref="McpToolRoles"/>).
     /// </summary>
     internal string[] GetRequiredRoles(string toolName, MethodInfo? method)
     {
         _discoveryCache ??= _discovery.Discover();
 
-        // Not an action: an MCP tool's own roles, if its server gives it any; anything else requires none. A server's tool
-        // never shares a name with an action (BUG-246), so the two lookups never disagree.
+        // Not an action: an MCP tool's own roles, the governor's or its server's; anything else requires none. A server's
+        // tool never shares a name with an action (BUG-246), so the two lookups never disagree.
         if (_discoveryCache.Called(toolName, method) is not { } action)
-            return McpRolesOfTool is { } mcp && mcp.TryGetValue(toolName, out var mcpRoles) ? mcpRoles : [];
+            return McpToolRoles(toolName);
 
         // Story 1546 — the roles the governor gave the action as the session was built, in place of the code's.
         return SessionRoles is { } governed && governed.TryGetValue(action.Method, out var roles) ? roles : action.RequiredRoles;

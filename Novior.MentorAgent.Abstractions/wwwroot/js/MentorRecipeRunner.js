@@ -355,8 +355,10 @@ async function waitFor(selector, max) {
  * Blazor Server the event's handler renders once at its first await, before the filtered rows come (fixes 1639).
  * Nor is the first rows of a table that showed none when the step began: they are the table being drawn (a virtualized
  * grid draws its rows only after it has measured itself, a round trip later on Blazor Server), and they become `before`
- * (1639; the cause of its test that failed under load). A page that shows its rows only once filtered, and answers
- * without the key, ends at `still`.
+ * (1639; the cause of its test that failed under load). Nor are the rows shown before drawn again in their order, some
+ * gone or some more at either end, as a virtualized grid that measures itself once more draws them (BUG-298). A page
+ * that shows its rows only once filtered, and answers without the key, ends at `still`; and so does one whose answer,
+ * without the key, is a run of the rows it showed before, in their order.
  */
 function rowAfterChange(step, key, before, t) {
   return new Promise(resolve => {
@@ -368,7 +370,8 @@ function rowAfterChange(step, key, before, t) {
       clearTimeout(timer);
       const rows = readRows(step);
       if (rows === before) return;   // the same rows: not yet the filter's answer
-      if (!before.trim()) {          // no rows shown before: these are the table's own, drawn late
+      if (!before.trim() || shifted(before, rows)) {
+        // No rows shown before: these are the table's own, drawn late; or the same rows drawn again, in their order.
         before = rows;
         return;
       }
@@ -377,6 +380,20 @@ function rowAfterChange(step, key, before, t) {
     observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
     const cap = setTimeout(() => done(rowWith(step, key)), t.still);
   });
+}
+
+/**
+ * BUG-298: whether `rows` are the rows of `before` in their order, some gone or some more at either end: a virtualized
+ * grid drawing its rows again, not the filter's answer. Rows without a key, as a grid's placeholders, are left out.
+ */
+function shifted(before, rows) {
+  const a = before.split('\n').filter(k => k);
+  const b = rows.split('\n').filter(k => k);
+  if (!a.length || !b.length) return false;
+  const from = a.indexOf(b[0]);
+  if (from >= 0) return b.every((k, i) => from + i >= a.length || a[from + i] === k);
+  const to = b.indexOf(a[0]);
+  return to >= 0 && a.every((k, i) => to + i >= b.length || b[to + i] === k);
 }
 
 /**

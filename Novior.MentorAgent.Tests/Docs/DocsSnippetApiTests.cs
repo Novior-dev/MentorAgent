@@ -53,7 +53,7 @@ public sealed class DocsSnippetApiTests(ITestOutputHelper output)
         var failures = new List<string>();
         var blocks = 0;
 
-        foreach (var (readme, path) in RepoFiles.Readmes)
+        foreach (var (readme, path) in RepoFiles.Documents)
         {
             var text = File.ReadAllText(path);
 
@@ -104,7 +104,7 @@ public sealed class DocsSnippetApiTests(ITestOutputHelper output)
 
         var failures = new List<string>();
 
-        foreach (var (readme, path) in RepoFiles.Readmes)
+        foreach (var (readme, path) in RepoFiles.Documents)
         {
             var text = File.ReadAllText(path);
 
@@ -138,7 +138,7 @@ public sealed class DocsSnippetApiTests(ITestOutputHelper output)
         Directory.Exists(componentDir).Should().BeTrue("the components are read from {0}", componentDir);
         var checkedElements = 0;
 
-        foreach (var (readme, path) in RepoFiles.Readmes)
+        foreach (var (readme, path) in RepoFiles.Documents)
         {
             var text = File.ReadAllText(path);
 

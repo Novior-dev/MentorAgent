@@ -49,13 +49,22 @@ internal sealed class MentorActionPolicies
     /// a policy that fails — leaving the action out is the safe answer.
     /// </summary>
     internal async ValueTask<bool> IsOfferedAsync(MentorActionRequest request, CancellationToken ct)
+        => (await CheckOfferAsync(request, ct)).Result == PolicyResult.Proceed;
+
+    /// <summary>
+    /// Story 1879 — why the policies offer the action or not (<see cref="MentorActionStage.Offer"/>), for an evaluation of
+    /// the gate that says it: <see cref="PolicyCheck.Proceed"/>, the first no (<see cref="MentorActionReasons.NotAuthorized"/>),
+    /// or the first policy that failed. The rule of <see cref="IsOfferedAsync"/>, which reads this.
+    /// </summary>
+    internal async ValueTask<PolicyCheck> CheckOfferAsync(MentorActionRequest request, CancellationToken ct)
     {
         foreach (var policy in Policies)
         {
             var (allowed, failure) = await AskAsync(policy, request, static (p, r, t) => p.IsAllowedAsync(r, t), ct);
-            if (failure is not null || !allowed) return false;
+            if (failure is { } f) return f;
+            if (!allowed) return new(PolicyResult.NotAllowed, ReasonCode: MentorActionReasons.NotAuthorized);
         }
-        return true;
+        return PolicyCheck.Proceed;
     }
 
     /// <summary>

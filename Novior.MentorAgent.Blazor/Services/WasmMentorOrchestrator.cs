@@ -72,6 +72,7 @@ public sealed class WasmMentorOrchestrator : IMentorOrchestrator, IAsyncDisposab
         // Send page context before each message so the server has the current state
         var snapshot = _pageContext.BuildSnapshot();
         snapshot.Path = Recipes?.PagePath();   // story 1638: the server offers the recipes of this page
+        snapshot.AnswersUIActions = true;      // story 1863: WasmMentorStateService answers UIActionRun
         await _hub.UpdatePageContextAsync(snapshot, ct);
         if (message.Language is null)
             await _hub.SendMessageAsync(message.Text, message.Attachments, ct);

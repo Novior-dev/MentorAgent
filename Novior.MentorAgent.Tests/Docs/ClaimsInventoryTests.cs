@@ -67,7 +67,7 @@ public sealed class ClaimsInventoryTests(ITestOutputHelper output)
     {
         var claims = new List<Claim>();
 
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
         {
             var lines = File.ReadAllLines(path);
             var section = "(preamble)";

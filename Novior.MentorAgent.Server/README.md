@@ -78,7 +78,9 @@ Expose a fully-featured AI assistant backend from **any ASP.NET Core application
 | `/mentor/approve` | **HTTP POST** | All clients — HITL confirmation/rejection (see [HITL note](#hitl--confirming-actions)) |
 | `/mentor/cancel` | **HTTP POST** | All SignalR clients — stops the in-flight turn (`?connectionId=...`). HTTP, not a hub method: SignalR cannot dispatch one while `SendMessage` is streaming. Returns **200** when the connection exists, even if no turn is running, and **404** when the connection is closed or the id is unknown: the connection's turn stopped when it closed, so reconnect before sending again |
 | `/mentor/recipe-result` | **HTTP POST** | The Novior.MentorAgent.Blazor WebAssembly client, and a front end with [`/mentor/agent.js`](#recipes-in-react-angular-and-other-front-ends) — its answer to `RecipeRequested` (`?connectionId=...&runId=...&done=true\|false&step=...&reason=...`): a recipe of the page done in the browser, or the step that was not done and why. HTTP for the reason of `/mentor/cancel`, and owner-checked like it. The `runId` is the one `RecipeRequested` carried, and is answered once. **404** when no turn of that connection waits for that run, **400** for a step the run does not have or a reason that is not one of the runner's, and the run still waits |
+| `/mentor/ui-action-result` | **HTTP POST** | The Novior.MentorAgent.Blazor WebAssembly client, and any client that sets `answersUIActions` in its page context (`AnswersUIActions` in .NET) — its answer to `UIActionRun` (`?connectionId=...&runId=...&ok=true`, or `&ok=false&error=<type>`): the page ran the UI action, or it threw an exception of that type. The type is an identifier of letters, digits, `_` and `.`, at most 128 characters, never the exception's message. HTTP for the reason of `/mentor/cancel`, and owner-checked like it. The `runId` is the one `UIActionRun` carried, and is answered once. **404** when no turn of that connection waits for that run, **400** for a failure without a type or a type that is not an identifier (from 1.7.0) |
 | `/mentor/agent.js` | **HTTP GET** | React, Angular, any front end that is not Blazor — a JavaScript module that runs the [recipes](#recipes-in-react-angular-and-other-front-ends) of the page the hub asks for, on the front end's own SignalR connection. Served to anyone, with the hub's CORS and never its authorization |
+| `/mentor/MentorPageObserver.js`, `/mentor/MentorPageReader.js` | **HTTP GET** | A front end with [`/mentor/agent.js`](#recipes-in-react-angular-and-other-front-ends) — the Blazor widget's observer of the pages and its reader, which the script imports only when the application observes its pages (from 1.7.0). Served as the script: to anyone, with the hub's CORS and never its authorization, cached for a year at the package's version |
 | `/mentor/tour` | **HTTP GET** | All clients — [onboarding tour](#onboarding-tour) steps as JSON; `?language=it` for the tour in that language |
 | `/mentor/session` | **HTTP GET / POST** | All SignalR clients: saves and restores the connection's conversation (`?connectionId=...`). `GET` returns the snapshot — opaque, protected with ASP.NET Core Data Protection and bound to the connection's user (`204` when there is nothing to save yet). `POST` with that snapshot as JSON body restores it (`400` if it is not one this server issued for this user, was edited, cannot be used by this host, or does not parse; `415` unless the request's content type is JSON). Owner-checked like approve/cancel, before the body is read. A `404` right after connecting means the connection's scope is not registered yet: restore after the first hub call, or retry once |
 | `/mentor/admin/metrics` | **HTTP GET** | Operator dashboards — [token & cost snapshot](#token--cost-dashboard), role-gated. Never expose to end users |
@@ -403,7 +405,8 @@ await fetch(`/mentor/approve?actionId=${actionId}&approved=false`, { method: 'PO
 | `Cards` | `cards: MentorCard[]` | A server-side tool returned generative-UI cards instead of prose | Render them under the reply — fields, accent and buttons. See [Generative UI — cards](#generative-ui--cards-level-2) for the shape and for what a button does. One difference on this transport: the hub uses SignalR's default JSON protocol, so enums arrive as **numbers**: `accent` 0-4 = default, success, warning, danger, info, and action `kind` 0-2 = sendMessage, navigate, uiAction. Only the SSE `cards` frame uses string enums. Ignoring the event loses the cards: the model is told they are already on screen, so it will not repeat their content in text |
 | `TeamMemberSpeaking` | `teamName: string`, `memberRole: string` | A GroupChat team member is speaking | Show "Team analyzing · Data Analyst" in feedback bar |
 | `AgentAnswering` | `kind: string`, `name: string`, `team: string?` | Who answers in this turn, once for each agent and before its text (from 1.6.0). `kind` is `coordinator`, `specialist`, `remote` or `teamMember`; `team` is set only for a team member | Show "OrderAgent is answering" |
-| `UIActionRequested` | `actionName: string`, `parameterJson: string?` | AI invoked a client-side UI action | Execute the registered handler for `actionName` |
+| `UIActionRequested` | `actionName: string`, `parameterJson: string?` | AI invoked a client-side UI action, on a client that does not set `answersUIActions` | Execute the registered handler for `actionName` |
+| `UIActionRun` | `runId: string`, `actionName: string`, `parameterJson: string?` | AI invoked a client-side UI action, on a client that sets `answersUIActions` in its page context (from 1.7.0) | Execute the registered handler, then answer with `POST /mentor/ui-action-result`: `ok=true`, or `ok=false&error=<type of the exception>`. Without an answer within 30 seconds the action is `Failed` |
 | `UIActionExecuting` | `actionName: string` | UI action started | Optional: show feedback |
 | `UIActionCompleted` | `actionName: string` | UI action completed | Optional: hide feedback |
 | `RecipeRequested` | `runId: string`, `steps: object[]` | A recipe of the page is to run in the browser. Sent only to a client that sent the path of its page with its page context: the Novior.MentorAgent.Blazor WebAssembly client, or a front end with [`/mentor/agent.js`](#recipes-in-react-angular-and-other-front-ends) | Run the steps and answer with `POST /mentor/recipe-result`. Other clients never receive it |
@@ -419,7 +422,8 @@ await fetch(`/mentor/approve?actionId=${actionId}&approved=false`, { method: 'PO
 |--------|-----------|-------------|
 | `UpdatePageContext` | `snapshot: PageContextSnapshot` | Send current page state before each message. Call before `SendMessage` |
 | `ReportPages` | `pages: { route, component }[]` | The client's pages, as its router knows them, once a connection opens. The WebAssembly client of Novior.MentorAgent.Blazor sends them itself. A server with `AutoMentor.Enabled` lists them; one with it off ignores them. In an application that signs its users in, a connection with nobody signed in adds no page (from 1.6.0). A route starts with `/`; a route or a component of another shape is not listed (Novior.MentorAgent README, «Pages from your routes») |
-| `ReportObservedPage` | `path: string`, `elements: { element, role, label, type, form, selector }[]`, `limit: string \| null` → `boolean` | What the widget observed of the page at `path`: the WebAssembly client of Novior.MentorAgent.Blazor sends it itself. Structure only, no field for a value. A server with `AutoMentor.Enabled` and `ObservePages` keeps an element once two users saw it the same, checks each as a manifest's and never keeps the path. Answers whether to go on: `false` when the observation is off or past a limit (200 messages a connection); `limit` names the browser's own limit on its last message (Novior.MentorAgent README, «What the users' browsers show») |
+| `ReportObservedPage` | `path: string`, `elements: { element, role, label, type, form, selector }[]`, `limit: string \| null` → `boolean` | What the widget observed of the page at `path`: the WebAssembly client of Novior.MentorAgent.Blazor and, from 1.7.0, `/mentor/agent.js` send it themselves. Structure only, no field for a value. A server with `AutoMentor.Enabled` and `ObservePages` keeps an element once two users saw it the same, checks each as a manifest's and never keeps the path. Answers whether to go on: `false` when the observation is off or past a limit (200 messages a connection); `limit` names the browser's own limit on its last message (Novior.MentorAgent README, «What the users' browsers show») |
+| `GetPageObservation` | → `boolean` | Whether the application observes its pages: `true` with `AutoMentor.Enabled` and `ObservePages` (from 1.7.0). `ReportObservedPage` answers `false` in the same cases. `/mentor/agent.js` asks it once the connection has sent its pages, and again at every reconnection until it is `true`; while it is `false` the script loads no observer and sends nothing |
 | `GetAssistantStatus` | → `boolean` | Whether the application's assistant is on: `true` when it registers no `IMentorAssistantStatus`. Call it once a connection opens, and at every reconnection; the changes then come as `AssistantStatus`. The WebAssembly client of Novior.MentorAgent.Blazor and `/mentor/agent.js` call it themselves |
 | `SendMessage` | `text: string`, `attachments: MentorAttachment[] \| null` | Send a user message to the AI. `attachments` carries images for a multimodal turn. For a text-only turn pass `null` (or `[]`). The argument is **required on the wire**, see the note below. Each item is `{ mimeType, dataBase64? , url?, fileName? }` — exactly one of `dataBase64` / `url`. An image-only turn (empty `text`) is valid |
 | `SendUserMessage` | `message: { text, attachments, language }` | Sends a user message as `SendMessage` does, with the language of this turn: the name (`"Italian"`) or the ISO code (`"it"`) of a `MentorLanguage`, in any case. A number, a boolean or a name that is not one counts as the application's `Language`, with no error; so does no `language`. `text` and `attachments` are those of `SendMessage`. The WebAssembly client calls it only when its widget has a `Language` |
@@ -499,6 +503,7 @@ interface PageContextSnapshot {
     pageName?: string;                // e.g. "Orders"
     contextData: Record<string, string | null>; // e.g. { activeFilter: "Pending", visibleRows: "15" }
     uiActions: UIActionInfo[];
+    answersUIActions?: boolean;      // from 1.7.0: the client answers UIActionRun (see below)
 }
 
 interface UIActionInfo {
@@ -510,7 +515,7 @@ interface UIActionInfo {
 
 The hint is the only thing that tells the model what shape the argument takes, so send one for every action that takes a parameter. The WebAssembly client (`Novior.MentorAgent.Blazor`) generates it from the handler's parameter type when you do not supply one, in the same form as Blazor Server (`integer`, `string (A|B)`, `array<string>`, `{ id: integer, ... }`).
 
-A UI action requested through the hub is **fire-and-forget**: the server sends `UIActionRequested` and tells the model the action succeeded once the request is sent — the client's handler result is not waited for. The action observers see it the same way: its `Executed` means the request was sent to the client, not that the handler ran or succeeded.
+A client can tell the server what became of a UI action (from 1.7.0). It sets `answersUIActions` to `true` in the page context it sends (`AnswersUIActions` in .NET); the server then asks with `UIActionRun` instead of `UIActionRequested`, and the turn waits for the answer the client sends with `POST /mentor/ui-action-result`. The action is `Executed` when the client says the page ran it, and `Failed`, `exception`, with the type the client sent, when the page threw; the model reads that the action failed in the browser. Without an answer within 30 seconds the action is `Failed`, `exception`, with `System.TimeoutException`, and the turn goes on. Stop ends the wait: the action is `Stopped`. The Novior.MentorAgent.Blazor WebAssembly client answers. A client that does not set it — one written for 1.6.0 or earlier, or `/mentor/agent.js` — gets `UIActionRequested` as before: the request is **fire-and-forget**, and the server tells the model the action succeeded once the request is sent. The action observers see such an action the same way: its `Executed` means the request was sent to the client, not that the handler ran or succeeded.
 
 #### `RagSource` object
 
@@ -1233,7 +1238,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
 
 ```html
 <script type="module">
-  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.6.0';
+  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.7.0';
 
   const connection = new signalR.HubConnectionBuilder()
     .withUrl('https://api.example.com/mentor-hub', { accessTokenFactory: () => token() })
@@ -1277,7 +1282,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
   The script has the CORS of the hub: the host's `app.UseCors(...)` (see [CORS](#cors--required-for-cross-origin-clients)),
   and a `RequireCors` given to `configureTransports`. It is served to anyone, also when the hub requires a user: it is
   the library's code, and a browser loads a module without the front end's token.
-- **The cache.** The address with the package's version (`?v=1.6.0`) is cached for a year; any other is checked with
+- **The cache.** The address with the package's version (`?v=1.7.0`) is cached for a year; any other is checked with
   the server each time. Change the `?v=` with the package.
 - **The assistant turned off.** When the application turns its assistant off (an `IMentorAssistantStatus` registered
   in the server), `mentor.assistantIsOn()` is `false`: read with `GetAssistantStatus` when `attach` runs and at every
@@ -1291,8 +1296,17 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
   const stop = mentor.onAssistantStatus(on => { input.disabled = !on; });
   ```
 
-  `mentor.detach()` stops the recipes and the status.
-- **Not yet.** React and Angular do not observe the pages (`AutoMentor.ObservePages`): only the Blazor widget does.
+  `mentor.detach()` stops the recipes, the status and the observation of the page.
+- **The page observed.** With `AutoMentor.Enabled` and `ObservePages` (from 1.7.0), the module observes the page as
+  the Blazor widget observes its own. Once `attach` has sent the routes, it asks the hub (`GetPageObservation`), and
+  only then loads the widget's observer and reader, served beside it (`/mentor/MentorPageObserver.js`,
+  `/mentor/MentorPageReader.js`) with the same CORS and cache. What they read goes with `ReportObservedPage`, and the
+  server keeps it as it keeps the widget's (Novior.MentorAgent README, «What the users' browsers show»): structure
+  only, and an element only once two users saw it the same. A password, card data, a hidden or disabled element and
+  anything inside `data-mentor-exclude` never leave the browser; give the elements a `data-mentor-id` for selectors
+  that stay the same. While the connection reconnects, at most 200 observed pages wait, the oldest dropped, and then
+  leave in order; once the server refuses one, the observation stops for the page's life. With the observation off,
+  nothing is loaded or sent.
 
 ## Protecting the endpoints
 
@@ -1307,6 +1321,7 @@ anything else, so here is what each endpoint exposes and what to do about it.
 | `POST /mentor/approve` | — | For a confirmation raised over the **hub**: nothing, because only the principal it was raised for may answer it. A confirmation raised over **SSE** (or in-process) has no recorded owner, so anyone holding its `actionId` can answer it. Keep `/mentor/chat` authenticated and treat the `actionId` as a secret. When the hub connection closes, its turn ends with it, and a late answer gets `404` | *(enforced for hub connections)* |
 | `POST /mentor/cancel` | — | Nothing: owner-only, same rule | *(enforced)* |
 | `POST /mentor/recipe-result` | — | Nothing: owner-only, same rule | *(enforced)* |
+| `POST /mentor/ui-action-result` | — | Nothing: owner-only, same rule | *(enforced)* |
 | `GET`/`POST /mentor/session` | — | Nothing: owner-only, same rule | *(enforced)* |
 | `GET /mentor/admin/metrics` | — | Nothing, when `DashboardRole` is set; with an `IMentorTenantResolver`, an administrator reads only their own tenant's figures | `DashboardRole` |
 | `GET /mentor/tour` | ✅ | Read the tour — public screen names and the descriptions of the actions that need no role, identical for every user, no counts and no per-user data. Deliberate | — |

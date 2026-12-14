@@ -34,6 +34,10 @@
   <ItemGroup>
     <EmbeddedResource Include="..\Novior.MentorAgent.Abstractions\wwwroot\js\MentorRecipeRunner.js" Link="Client\MentorRecipeRunner.js" LogicalName="Novior.MentorAgent.Server.MentorRecipeRunner.js" />
     <EmbeddedResource Include="Client\MentorAgentClient.js" LogicalName="Novior.MentorAgent.Server.MentorAgentClient.js" />
+    <!-- Story 1837 — the observation of the pages of story 1640 for those front ends: the same two files the Blazor
+         widget imports, served beside the script (MentorPageObserver.js imports ./MentorPageReader.js). -->
+    <EmbeddedResource Include="..\Novior.MentorAgent.Abstractions\wwwroot\js\MentorPageObserver.js" Link="Client\MentorPageObserver.js" LogicalName="Novior.MentorAgent.Server.MentorPageObserver.js" />
+    <EmbeddedResource Include="..\Novior.MentorAgent.Abstractions\wwwroot\js\MentorPageReader.js" Link="Client\MentorPageReader.js" LogicalName="Novior.MentorAgent.Server.MentorPageReader.js" />
   </ItemGroup>
 
   <ItemGroup>

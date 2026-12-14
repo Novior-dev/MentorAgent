@@ -27,6 +27,13 @@ public sealed class MentorUiScannerOptions
     public TimeSpan PageTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// BUG-299: how long the scan waits for a page that shows no element yet; <see langword="null"/>, always outside
+    /// the tests, is <see cref="PageTimeout"/>. Internal, and never read from the configuration: the tests shorten it
+    /// for their page with nothing to act on.
+    /// </summary>
+    internal TimeSpan? EmptyPageWait { get; set; }
+
+    /// <summary>
     /// The roles to scan the pages as. The scan reads every page with no user, then once for each role here as a user
     /// of its own that has that role alone, signed in with a one-time token, in <c>Development</c> and from this
     /// machine only. An element seen with no user needs no role in the manifest; one seen only with some of these

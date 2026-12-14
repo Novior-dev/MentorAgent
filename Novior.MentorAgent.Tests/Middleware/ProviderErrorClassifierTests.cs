@@ -187,4 +187,19 @@ Error while downloading file.");
         operatorSide.Should().Be(En.Get("error.generic"),
             "an operator's own file is not the user's to fix, and naming it tells a prober about the setup");
     }
+
+    [Fact]
+    public void The_url_of_an_unreachable_image_is_read_with_no_backtracking_BUG_303()
+    {
+        // BUG-303 — the URL is the user's, and the provider's message repeats it: on the backtracking engine a run of dots
+        // in it cost a time quadratic in its length (16,000 dots, about 1.5 s of one thread).
+        ProviderErrorClassifier.ImageUrl.Options.Should().HaveFlag(System.Text.RegularExpressions.RegexOptions.NonBacktracking,
+            "its time is then linear in the provider's message");
+
+        var url = "http://img.test/" + new string('.', 2_000) + "a.png";
+        Classify("HTTP 400 (invalid_request_error): Unable to download image from " + url + ".")
+            .Should().Contain(url, "the URL is still named, without the full stop after it");
+        Classify("Unable to fetch image from http://img.test/a.png ,. \nRetry later.")
+            .Should().Contain("http://img.test/a.png").And.NotContain("a.png ,", "the punctuation after the URL is not the URL");
+    }
 }

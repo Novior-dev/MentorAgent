@@ -91,6 +91,21 @@ internal static class RepoFiles
     internal static string Readme(string name) => File.ReadAllText(Readmes[name]);
 
     /// <summary>
+    /// The guides at the root of the repository, keyed like <see cref="Readmes"/>. They reach GitHub with the snapshot
+    /// and no package: the checks of what a text says read them, the checks of what a package page documents do not.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> Guides { get; } =
+        new Dictionary<string, string>
+        {
+            // Stories 1578 and 1648: the AutoMentor's guide.
+            ["automentor"] = Path.Combine(Root, "AUTOMENTOR.md"),
+        };
+
+    /// <summary>The package READMEs and the guides: the texts whose snippets, names and versions are checked.</summary>
+    internal static IReadOnlyDictionary<string, string> Documents { get; } =
+        Readmes.Concat(Guides).ToDictionary(kv => kv.Key, kv => kv.Value);
+
+    /// <summary>
     /// Every source file of the packages. Excludes build output and the test project, so a
     /// symbol that exists only in a test cannot make a documentation claim look satisfied.
     /// </summary>

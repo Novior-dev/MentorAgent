@@ -36,7 +36,7 @@ public sealed class ReleaseReadinessTests
         var ids = PackageIds();
         var references = 0;
 
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
             foreach (Match m in reference.Matches(File.ReadAllText(path)))
             {
                 references++;
@@ -63,7 +63,7 @@ public sealed class ReleaseReadinessTests
         var links = 0;
         var agent = 0;
 
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
             foreach (Match m in link.Matches(File.ReadAllText(path)))
             {
                 links++;
@@ -82,7 +82,7 @@ public sealed class ReleaseReadinessTests
         if (Version.Contains('-'))
             return;   // a prerelease: the banner is true
 
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
             File.ReadAllText(path).Should().NotContainAny(
                 ["Preview Release", "public preview", "APIs may change before the stable release",
                  "Release candidate", "release candidate for"],
@@ -102,7 +102,7 @@ public sealed class ReleaseReadinessTests
         var ids = PackageIds();
         var commands = 0;
 
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
             foreach (Match m in install.Matches(File.ReadAllText(path)))
             {
                 commands++;

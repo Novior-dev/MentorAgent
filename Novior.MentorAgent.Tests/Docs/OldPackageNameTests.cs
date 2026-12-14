@@ -77,7 +77,7 @@ public sealed class OldPackageNameTests
         RepoFiles.Readme("core").Should().Contain(MigrationHeading,
             "the guide this test leaves out is the core README's; renamed, its old names would be read as mistakes");
 
-        var found = RepoFiles.Readmes
+        var found = RepoFiles.Documents
             .SelectMany(r => OldNames(File.ReadAllText(r.Value)).Select(o => $"{r.Key} README {o}"))
             .ToList();
 

@@ -40,7 +40,7 @@ else
                     <option value="" selected="@(_selectedModel.Length == 0)">@_loc.Get("dash.allmodels")</option>
                     @foreach (var m in _snapshot.Models)
                     {
-                        <option value="@m.ModelId" selected="@Eq(m.ModelId, _selectedModel)">@m.ModelId (@KindLabel(m.Kind))</option>
+                        <option value="@ValueOf(m)" selected="@Eq(ValueOf(m), _selectedModel)">@Label(m) (@KindLabel(m.Kind))</option>
                     }
                 </select>
                 <button class="bm-btn bm-btn--ghost" @onclick="RefreshAsync">@_loc.Get("dash.refresh")</button>
@@ -164,7 +164,7 @@ else
                     @foreach (var m in _snapshot.Models)
                     {
                         <tr>
-                            <td>@m.ModelId</td>
+                            <td>@Label(m)</td>
                             <td><span class="bm-dash__badge bm-dash__badge--@m.Kind.ToString().ToLowerInvariant()">@KindLabel(m.Kind)</span></td>
                             <td class="bm-dash__num">@m.RequestCount.ToString("N0")</td>
                             <td class="bm-dash__num">@m.InputTokens.ToString("N0")</td>
@@ -289,6 +289,12 @@ else
 
     private static bool Eq(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
+    // Story 2183: a row is a model and its provider, so one id can be two rows. The option's value names both, and a row
+    // with no provider keeps the value and the label it had.
+    private static string ValueOf(MentorModelUsage m) => m.Provider is null ? m.ModelId : $"{m.ModelId}|{m.Provider}";
+
+    private static string Label(MentorModelUsage m) => m.Provider is null ? m.ModelId : $"{m.ModelId} · {m.Provider}";
+
     /// <summary>Width (0–100) of an action's share bar, relative to the most-invoked action.</summary>
     private int Share(long count)
     {
@@ -307,7 +313,7 @@ else
         var s = _snapshot!;
         if (_selectedModel.Length > 0)
         {
-            var m = s.Models.FirstOrDefault(x => string.Equals(x.ModelId, _selectedModel, StringComparison.OrdinalIgnoreCase));
+            var m = s.Models.FirstOrDefault(x => Eq(ValueOf(x), _selectedModel));
             if (m is not null)
                 return new ViewData(m.InputTokens, m.OutputTokens, m.RequestCount, m.AvgLatencyMs, m.AvgTimeToFirstByteMs, m.TotalCost, m.Series);
         }

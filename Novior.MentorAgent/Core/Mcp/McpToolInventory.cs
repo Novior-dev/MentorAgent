@@ -12,9 +12,10 @@ internal sealed class McpToolInventory
 {
     /// <summary>
     /// A tool as its server's entry decides it: its roles, whether that entry asks for a confirmation (the tool's rule,
-    /// else the server's) and the tool's own <see cref="Models.MentorMcpToolRules.ReadOnly"/>, null when it has none.
+    /// else the server's) and the tool's own <see cref="Models.MentorMcpToolRules.ReadOnly"/>, null when it has none. Story
+    /// 1879 — and the server's description of the tool, which the governor is asked with, for an evaluation of the gate.
     /// </summary>
-    internal sealed record Tool(string Name, string[] RequiredRoles, bool Confirmed, bool? ReadOnly);
+    internal sealed record Tool(string Name, string[] RequiredRoles, bool Confirmed, bool? ReadOnly, string? Description = null);
 
     private readonly ConcurrentDictionary<string, Tool[]> _byServer = new(StringComparer.Ordinal);
 

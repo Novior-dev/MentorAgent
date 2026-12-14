@@ -132,6 +132,71 @@ public sealed class WasmMentorStateService : IMentorStateService, IAsyncDisposab
                 else
                     reg.Handler(param);
             }));
+
+        // Story 1863 — UIActionRun: the server waits for the outcome, sent with POST /mentor/ui-action-result.
+        _subscriptions.Add(_hub.On<string, string, string?>("UIActionRun",
+            (runId, actionName, paramJson) => _ = RunUIActionAsync(runId, actionName, paramJson)));
+    }
+
+    /// <summary>The last UI action run for the server, for the tests.</summary>
+    internal Task? LastUIActionRun { get; private set; }
+
+    private Task RunUIActionAsync(string runId, string actionName, string? paramJson)
+        => LastUIActionRun = RunUIActionCoreAsync(runId, actionName, paramJson);
+
+    /// <summary>
+    /// Story 1863 — runs the action the server asked for, and tells it the outcome: done, or the type of the exception
+    /// the action threw, never its message, which can carry what the page shows. An action the page no longer offers
+    /// failed too: the server would wait for it until its timeout.
+    /// </summary>
+    private async Task RunUIActionCoreAsync(string runId, string actionName, string? paramJson)
+    {
+        string? error = null;
+        try
+        {
+            if (!_pageContext.UIActions.TryGetValue(actionName, out var reg))
+                throw new KeyNotFoundException();
+
+            object? param = paramJson is not null
+                ? (object?)JsonSerializer.Deserialize<JsonElement>(paramJson)
+                : null;
+
+            if (reg.HandlerAsync is not null)
+                await reg.HandlerAsync(param);
+            else
+                reg.Handler(param);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("[MentorAgent.Blazor] The UI action '{Name}' threw an exception ({Type}).", actionName, ex.GetType().Name);
+            error = ClientExceptionType(ex);
+        }
+
+        var connectionId = _hub.ConnectionId;
+        if (connectionId is null) return;   // the connection is gone, and its turn with it
+        var query = $"/mentor/ui-action-result?connectionId={Uri.EscapeDataString(connectionId)}&runId={Uri.EscapeDataString(runId)}"
+            + (error is null ? "&ok=true" : $"&ok=false&error={Uri.EscapeDataString(error)}");
+        try
+        {
+            using var response = await MentorServerRequests.PostAsync(_http, _options, query);
+            if (!response.IsSuccessStatusCode)
+                _logger.LogWarning("[MentorAgent.Blazor] The server answered {Status} to the UI action's outcome.", (int)response.StatusCode);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("[MentorAgent.Blazor] The UI action's outcome did not reach the server ({Type}).", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// The type of the exception as the server takes it: the full name, without what is not a letter, a digit, an
+    /// underscore or a dot (a generic's arity, a nested type's plus), at most 128 characters.
+    /// </summary>
+    internal static string ClientExceptionType(Exception ex)
+    {
+        var name = new string((ex.GetType().FullName ?? ex.GetType().Name)
+            .Where(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '.').ToArray());
+        return name.Length == 0 ? "Exception" : name.Length > 128 ? name[..128] : name;
     }
 
     // -- Notify (not used in WASM — events come from hub) ---------------------

@@ -54,6 +54,18 @@ public sealed class FrontEndScriptTests
         using var again = new HttpRequestMessage(HttpMethod.Get, "/mentor/agent.js");
         again.Headers.TryAddWithoutValidation("If-None-Match", versioned.Headers.ETag!.Tag);
         (await app.Client.SendAsync(again)).StatusCode.Should().Be(HttpStatusCode.NotModified);
+
+        // Story 1837: the observer and its reader beside the script, the Blazor widget's own files, cached the same way.
+        foreach (var (path, name) in new[] { (MentorClientScript.ObserverPath, "MentorPageObserver.js"), (MentorClientScript.ReaderPath, "MentorPageReader.js") })
+        {
+            var module = await app.Client.GetAsync($"{path}?v={MentorClientScript.Version}");
+            module.StatusCode.Should().Be(HttpStatusCode.OK, path);
+            module.Content.Headers.ContentType!.MediaType.Should().Be("text/javascript", path);
+            module.Headers.CacheControl!.ToString().Should().Contain("immutable", path);
+            (await module.Content.ReadAsByteArrayAsync()).Should().Equal(System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(
+                Path.Combine(RepoFiles.Root, "Novior.MentorAgent.Abstractions", "wwwroot", "js", name))), "one source, without a BOM: " + path);
+            (await app.Client.GetAsync($"{path}?v=0.9.0")).Headers.CacheControl!.NoCache.Should().BeTrue(path);
+        }
     }
 
     [Fact]
@@ -71,24 +83,28 @@ public sealed class FrontEndScriptTests
                 o.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireRole("nobody").Build();
             }));
 
-        using var script = new HttpRequestMessage(HttpMethod.Get, "/mentor/agent.js");
-        script.Headers.Add("Origin", "http://front.test");
-        var answer = await app.Client.SendAsync(script);
-        answer.StatusCode.Should().Be(HttpStatusCode.OK, "the script is the library's code, loaded without the front end's token");
-        answer.Headers.GetValues("Access-Control-Allow-Origin").Should().Equal(["http://front.test"]);
+        // Story 1837: the observer and its reader, which the script imports from the front end's page, the same way.
+        foreach (var path in new[] { MentorClientScript.Path, MentorClientScript.ObserverPath, MentorClientScript.ReaderPath })
+        {
+            using var script = new HttpRequestMessage(HttpMethod.Get, path);
+            script.Headers.Add("Origin", "http://front.test");
+            var answer = await app.Client.SendAsync(script);
+            answer.StatusCode.Should().Be(HttpStatusCode.OK, "the script is the library's code, loaded without the front end's token: " + path);
+            answer.Headers.GetValues("Access-Control-Allow-Origin").Should().Equal(["http://front.test"], path);
 
-        using var other = new HttpRequestMessage(HttpMethod.Get, "/mentor/agent.js");
-        other.Headers.Add("Origin", "http://elsewhere.test");
-        (await app.Client.SendAsync(other)).Headers.Contains("Access-Control-Allow-Origin").Should().BeFalse("the hub's policy, not any origin");
+            using var other = new HttpRequestMessage(HttpMethod.Get, path);
+            other.Headers.Add("Origin", "http://elsewhere.test");
+            (await app.Client.SendAsync(other)).Headers.Contains("Access-Control-Allow-Origin").Should().BeFalse("the hub's policy, not any origin: " + path);
+
+            var endpoint = app.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
+                .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>().Single(e => e.RoutePattern.RawText == path);
+            endpoint.Metadata.OfType<Microsoft.AspNetCore.Cors.Infrastructure.ICorsMetadata>().Should().NotBeEmpty(path);
+            endpoint.Metadata.OfType<HubOnly>().Should().BeEmpty("of the hub's conventions the script takes the CORS only: " + path);
+            endpoint.Metadata.OfType<Microsoft.AspNetCore.Authorization.IAuthorizeData>().Should().BeEmpty(path);
+        }
 
         (await app.Client.PostAsync("/mentor-hub/negotiate?negotiateVersion=1", null)).StatusCode
             .Should().BeOneOf([HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden], "the hub keeps its authorization");
-
-        var endpoint = app.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
-            .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>().Single(e => e.RoutePattern.RawText == "/mentor/agent.js");
-        endpoint.Metadata.OfType<Microsoft.AspNetCore.Cors.Infrastructure.ICorsMetadata>().Should().NotBeEmpty();
-        endpoint.Metadata.OfType<HubOnly>().Should().BeEmpty("of the hub's conventions the script takes the CORS only");
-        endpoint.Metadata.OfType<Microsoft.AspNetCore.Authorization.IAuthorizeData>().Should().BeEmpty();
     }
 
     /// <summary>A metadata of the hub's conventions that is not CORS.</summary>
@@ -119,6 +135,7 @@ public sealed class FrontEndScriptTests
         internal required CdpBrowser Browser { get; init; }
         internal required FakeChatClient Chat { get; init; }
         internal required RecordingActionObserver Observer { get; init; }
+        internal required string FrontUrl { get; init; }
 
         internal async Task<JsonElement> EvalAsync(string expression) => await Browser.EvaluateAsync(expression, CancellationToken.None);
 
@@ -126,6 +143,26 @@ public sealed class FrontEndScriptTests
         {
             var value = await EvalAsync(expression);
             return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+
+        /// <summary>Until the page connected to the hub and attached the script.</summary>
+        internal async Task ReadyAsync()
+        {
+            var until = DateTime.UtcNow + Wait;
+            while ((await EvalAsync("window.front && (window.front.ready || window.front.error || false)")).ValueKind != JsonValueKind.True)
+            {
+                if (await TextAsync("window.front && window.front.error") is { } error)
+                    throw new InvalidOperationException("The front end failed: " + error);
+                if (DateTime.UtcNow > until) throw new TimeoutException("The front end did not connect.");
+                await Task.Delay(100);
+            }
+        }
+
+        /// <summary>The page again, with a new connection: for the server, another user.</summary>
+        internal async Task ReloadAsync()
+        {
+            await Browser.OpenAsync(new Uri($"{FrontUrl}/front"), Wait, CancellationToken.None);
+            await ReadyAsync();
         }
 
         public async ValueTask DisposeAsync()
@@ -142,7 +179,7 @@ public sealed class FrontEndScriptTests
 
     private static async Task<Front> OpenAsync(bool cors = true, string routes = "", bool autoMentor = false, bool ready = true,
         bool angular = false, IMentorRecipeSource? source = null, FakeChatClient? classifier = null,
-        Novior.MentorAgent.Abstractions.Interfaces.IMentorAssistantStatus? status = null)
+        Novior.MentorAgent.Abstractions.Interfaces.IMentorAssistantStatus? status = null, HubCalls? calls = null)
     {
         // The front end first: the server's CORS names its origin.
         var page = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
@@ -167,6 +204,8 @@ public sealed class FrontEndScriptTests
         builder.Services.AddMentorActionObserver(observer);
         if (source is not null) builder.Services.AddSingleton(source);
         if (status is not null) builder.Services.AddSingleton(status);
+        if (calls is not null)
+            builder.Services.Configure<Microsoft.AspNetCore.SignalR.HubOptions>(o => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter(o, calls));
         builder.Services.AddMentorAgent(o =>
         {
             o.AppName = "Front";
@@ -187,25 +226,17 @@ public sealed class FrontEndScriptTests
         if (angular) backend.Services.GetRequiredService<MentorRecipeRegistry>().Add(Order());
 
         var browser = await CdpBrowser.StartAsync(CdpBrowser.Find(null)!, CancellationToken.None);
-        var site = new Front { Backend = backend, Page = front, Browser = browser, Chat = chat, Observer = observer };
+        var site = new Front { Backend = backend, Page = front, Browser = browser, Chat = chat, Observer = observer, FrontUrl = frontUrl };
         await browser.OpenAsync(new Uri($"{frontUrl}/front"), Wait, CancellationToken.None);
-        if (ready)
-        {
-            var until = DateTime.UtcNow + Wait;
-            while ((await site.EvalAsync("window.front && (window.front.ready || window.front.error || false)")).ValueKind != JsonValueKind.True)
-            {
-                if (await site.TextAsync("window.front && window.front.error") is { } error)
-                    throw new InvalidOperationException("The front end failed: " + error);
-                if (DateTime.UtcNow > until) throw new TimeoutException("The front end did not connect.");
-                await Task.Delay(100);
-            }
-        }
+        if (ready) await site.ReadyAsync();
         return site;
     }
 
     /// <summary>
     /// The front end: React 19 from its CommonJS files with a small require, a controlled field, a field Angular-like that
     /// reads its value when left (updateOn: 'blur'), links; then the script of the server, and the page's own connection.
+    /// Story 1837: a button the observation reads, a password and an excluded button it never sends, each in a place of its
+    /// own: two buttons side by side are a structure that repeats (page.observe-repeated) and leave with one selector.
     /// </summary>
     private static string Html(string backend, string routes) => $$"""
         <!doctype html>
@@ -241,6 +272,9 @@ public sealed class FrontEndScriptTests
               h('span', { id: 'state' }, note),
               h('input', { id: 'title', onBlur: e => { window.front.titleOnBlur = e.target.value; } }),
               h('button', { id: 'save', type: 'submit' }, 'Save'),
+              h('section', null, h('button', { type: 'button', 'data-mentor-id': 'refund' }, 'Refund')),
+              h('fieldset', null, h('input', { type: 'password', 'data-mentor-id': 'pin', 'aria-label': 'PIN' })),
+              h('div', { 'data-mentor-exclude': '' }, h('button', { type: 'button', 'data-mentor-id': 'secret' }, 'Secret')),
               saved === null ? null : h('p', { id: 'saved' }, saved));
           }
           createRoot(document.getElementById('root')).render(h(Form));
@@ -632,5 +666,187 @@ public sealed class FrontEndScriptTests
             await Task.Delay(100);
         }
         return pages;
+    }
+
+    // ── Story 1837: the observation of the page ──────────────────────────────
+
+    /// <summary>The names of the hub's methods the pages called.</summary>
+    private sealed class HubCalls : Microsoft.AspNetCore.SignalR.IHubFilter
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _names = new();
+
+        internal int Count(string method) => _names.Count(n => n == method);
+
+        public ValueTask<object?> InvokeMethodAsync(Microsoft.AspNetCore.SignalR.HubInvocationContext invocationContext,
+            Func<Microsoft.AspNetCore.SignalR.HubInvocationContext, ValueTask<object?>> next)
+        {
+            _names.Enqueue(invocationContext.HubMethodName);
+            return next(invocationContext);
+        }
+
+        internal async Task UntilAsync(string method)
+        {
+            var until = DateTime.UtcNow + Wait;
+            while (Count(method) == 0)
+            {
+                if (DateTime.UtcNow > until) throw new TimeoutException($"The page did not call {method}: {string.Join(", ", _names)}.");
+                await Task.Delay(100);
+            }
+        }
+    }
+
+    private static List<string> Observed(Novior.MentorAgent.Abstractions.Interfaces.IMentorActionCatalog catalog)
+        => [.. catalog.GetPages().Where(p => p.Route == "/front").SelectMany(p => p.Elements)
+            .Where(e => e.Coverage == Novior.MentorAgent.Abstractions.Models.MentorPageCoverage.Observed).Select(e => e.Selector)];
+
+    [BrowserFact]
+    [Trait("Rule", "page.observe")]
+    [Trait("Rule", "page.observe-values")]
+    public async Task A_React_page_two_users_saw_gives_the_server_its_elements_and_never_a_password_or_an_excluded_one()
+    {
+        var calls = new HubCalls();
+        await using var site = await OpenAsync(autoMentor: true, calls: calls);
+        var catalog = site.Backend.Services.GetRequiredService<Novior.MentorAgent.Abstractions.Interfaces.IMentorActionCatalog>();
+
+        // The first user: the page loads the observer from the server, and what it sends waits for another user.
+        await calls.UntilAsync("ReportObservedPage");
+        (await site.EvalAsync("performance.getEntriesByType('resource').some(r => r.name.includes('/mentor/MentorPageObserver.js'))"))
+            .ValueKind.Should().Be(JsonValueKind.True, "the observer of the Blazor widget, served beside the script");
+        Observed(catalog).Should().BeEmpty("one user is not enough");
+
+        // A second user: the same page, with a new connection.
+        await site.ReloadAsync();
+        var until = DateTime.UtcNow + Wait;
+        while (!Observed(catalog).Contains("button[data-mentor-id=\"refund\"]"))
+        {
+            if (DateTime.UtcNow > until)
+                throw new TimeoutException("The button did not become the page's: " + string.Join(", ", Observed(catalog)));
+            await Task.Delay(100);
+        }
+        Observed(catalog).Should().NotContain(s => s.Contains("\"pin\"") || s.Contains("\"secret\""),
+            "a password and what the page excluded never leave the browser");
+        catalog.GetPages().Single(p => p.Route == "/front").Elements
+            .Where(e => e.Coverage == Novior.MentorAgent.Abstractions.Models.MentorPageCoverage.Observed)
+            .Should().OnlyContain(e => e.Label == null && e.Type != "password", "no text of the page, and no password");
+    }
+
+    [BrowserFact]
+    [Trait("Rule", "page.observe-off")]
+    public async Task Without_the_AutoMentor_a_front_end_neither_loads_the_observer_nor_sends_a_page()
+    {
+        var calls = new HubCalls();
+        await using var site = await OpenAsync(calls: calls);
+
+        await calls.UntilAsync("ReportPages");
+        await Task.Delay(TimeSpan.FromSeconds(3)); // past the observer's quiet second, had it started
+        calls.Count("ReportObservedPage").Should().Be(0, "an application that does not observe its pages is sent none");
+        (await site.EvalAsync("performance.getEntriesByType('resource').some(r => /MentorPage(Observer|Reader)\\.js/.test(r.name))"))
+            .ValueKind.Should().Be(JsonValueKind.False, "the observer is not even loaded");
+        calls.Count("GetPageObservation").Should().Be(1, "the page asked the application once");
+    }
+
+    /// <summary>
+    /// A page with a connection of its own making, as much of a HubConnection as the script uses, and in place of the
+    /// observer one that hands the page what the observer would call: the observed pages, one by one.
+    /// </summary>
+    private const string QueueHtml = """
+        <!doctype html>
+        <html><head><meta charset="utf-8"><title>Queue</title></head>
+        <body>
+        <script type="module">
+        const until = async test => {
+          for (let i = 0; i < 300 && !test(); i++) await new Promise(r => setTimeout(r, 20));
+          if (!test()) throw new Error('the page waited in vain');
+        };
+        try {
+          window.observed = {};
+          const sent = [];
+          let refuse = null;
+          const connection = {
+            state: 'Connected',
+            on() {}, off() {},
+            onreconnecting(f) { this.reconnecting = f; }, onreconnected(f) { this.reconnected = f; }, onclose(f) { this.closed = f; },
+            async invoke(name, ...args) {
+              if (name === 'GetPageObservation' || name === 'GetAssistantStatus') return true;
+              if (name === 'ReportObservedPage') { sent.push(args[0]); return args[0] !== refuse; }
+              return undefined;
+            },
+          };
+          const lose = () => { connection.state = 'Reconnecting'; connection.reconnecting(); };
+          const regain = () => { connection.state = 'Connected'; connection.reconnected(); };
+          const observe = path => window.observed.target.invokeMethodAsync('OnPageObserved', path, [], null);
+
+          const mentor = await import('/mentor/agent.js?v=1');
+          const attached = mentor.attach(connection);
+          await until(() => window.observed.target);
+
+          const first = await observe('/a');
+          lose();
+          const waited = await Promise.all(Array.from({ length: 205 }, (_, i) => observe('/q' + (i + 1))));
+          const whileLost = sent.length;
+          regain();
+          await until(() => sent.length >= 201);
+          await new Promise(r => setTimeout(r, 200));
+          const order = sent.slice(1);
+
+          lose();
+          refuse = '/r2';
+          const queued = await Promise.all(['/r1', '/r2', '/r3'].map(observe));
+          const mark = sent.length;
+          regain();
+          await until(() => sent.length >= mark + 2);
+          await new Promise(r => setTimeout(r, 200));
+          const next = await observe('/r4');
+          const refused = sent.slice(mark);
+
+          attached.detach();
+          window.outcome = JSON.stringify({ first, waited, whileLost, order, queued, next, refused, stopped: window.observed.stopped === true });
+        } catch (e) {
+          window.outcome = JSON.stringify({ error: String((e && e.message) || e) });
+        }
+        </script>
+        </body></html>
+        """;
+
+    [BrowserFact]
+    [Trait("Rule", "page.observe")]
+    public async Task While_the_hub_is_not_ready_the_observed_pages_wait_200_at_most_leave_in_order_and_a_refusal_stops_them()
+    {
+        // The script as the server serves it, from the page's own origin, with the observer that hands over its target.
+        var page = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        page.WebHost.UseUrls("http://127.0.0.1:0");
+        page.Logging.ClearProviders();
+        await using var front = page.Build();
+        front.MapGet(MentorClientScript.Path, () => Results.Content(MentorClientScript.Text, "text/javascript"));
+        front.MapGet(MentorClientScript.ObserverPath, () => Results.Content(
+            "export function start(target) { window.observed.target = target; }\nexport function stop() { window.observed.stopped = true; }",
+            "text/javascript"));
+        front.MapFallback(() => Results.Content(QueueHtml, "text/html"));
+        await front.StartAsync();
+        await using var browser = await CdpBrowser.StartAsync(CdpBrowser.Find(null)!, CancellationToken.None);
+        await browser.OpenAsync(new Uri($"{front.Urls.First()}/queue"), Wait, CancellationToken.None);
+
+        var until = DateTime.UtcNow + Wait;
+        JsonElement outcome;
+        while ((outcome = await browser.EvaluateAsync("window.outcome || null", CancellationToken.None)).ValueKind != JsonValueKind.String)
+        {
+            if (DateTime.UtcNow > until) throw new TimeoutException("The page did not finish.");
+            await Task.Delay(100);
+        }
+        using var document = JsonDocument.Parse(outcome.GetString()!);
+        var result = document.RootElement;
+        if (result.TryGetProperty("error", out var error)) throw new InvalidOperationException("The page failed: " + error.GetString());
+
+        result.GetProperty("first").GetBoolean().Should().BeTrue("a ready hub takes the page at once");
+        result.GetProperty("waited").EnumerateArray().Select(w => w.GetBoolean()).Should().HaveCount(205)
+            .And.OnlyContain(w => w, "while the hub is not ready the observer goes on, and its pages wait");
+        result.GetProperty("whileLost").GetInt32().Should().Be(1, "nothing leaves while the hub is not ready");
+        result.GetProperty("order").EnumerateArray().Select(p => p.GetString()).Should().Equal(
+            Enumerable.Range(6, 200).Select(i => "/q" + i), "the 200 newest, in the order they were observed");
+        result.GetProperty("queued").EnumerateArray().Select(w => w.GetBoolean()).Should().OnlyContain(w => w);
+        result.GetProperty("refused").EnumerateArray().Select(p => p.GetString()).Should().Equal(["/r1", "/r2"],
+            "a refusal drops what still waited");
+        result.GetProperty("next").GetBoolean().Should().BeFalse("the observer's next message hears the refusal, and stops");
+        result.GetProperty("stopped").GetBoolean().Should().BeTrue("detach stops the observer");
     }
 }

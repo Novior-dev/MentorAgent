@@ -43,6 +43,9 @@ internal sealed class ForcedReadChatClient : DelegatingChatClient
     /// <summary>The turn answers approval requests a stopped turn left open (BUG-116): never forced.</summary>
     private bool _answersLeftOpen;
 
+    /// <summary>Set by <see cref="ContinueTurn"/>; consumed by the next request.</summary>
+    private bool _continuesTurn;
+
     private static readonly Core.RequestShape Reads = new(Lookup: true, [], Navigation: false);
 
     public ForcedReadChatClient(
@@ -71,6 +74,14 @@ internal sealed class ForcedReadChatClient : DelegatingChatClient
         _answersLeftOpen = leftOpenCalls is { Count: > 0 };
     }
 
+    /// <summary>
+    /// Tells the client that the next request goes on with the turn in progress, though it does not end on a tool
+    /// result: the second request of the announced-action check, which ends on the assistant's reply or, with the
+    /// history kept by the service, on the user's message again (BUG-238). Nothing is decided again (BUG-264): that
+    /// request keeps the tool mode it had and every tool, so the model can call the action its reply reported.
+    /// </summary>
+    internal void ContinueTurn() => _continuesTurn = true;
+
     public override async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
@@ -95,14 +106,17 @@ internal sealed class ForcedReadChatClient : DelegatingChatClient
         // Consumed first, so no early return below leaves it set for a request that does continue the turn.
         var startsTurn = _userTurnStarting;
         var answersLeftOpen = _answersLeftOpen;
+        var continuesTurn = _continuesTurn;
         _userTurnStarting = false;
         _answersLeftOpen = false;
+        _continuesTurn = false;
 
         if (answersLeftOpen || options?.Tools is not { Count: > 0 } tools) return options;
 
-        // Mid-turn: the model is handed the result of a call, or the answer to an approval. Decided once per turn.
+        // Mid-turn: the model is handed the result of a call, or the answer to an approval, or the announced-action
+        // check sends its second request (BUG-264). Decided once per turn.
         var list = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
-        if (!startsTurn && TurnContinuation.IsToolResult(list)) return options;
+        if (!startsTurn && (continuesTurn || TurnContinuation.IsToolResult(list))) return options;
 
         var message = list.LastOrDefault(m => m.Role == ChatRole.User)?.Text;
         if (string.IsNullOrWhiteSpace(message)) return options;

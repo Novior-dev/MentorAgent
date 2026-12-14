@@ -58,6 +58,9 @@ public static class ServerServiceExtensions
         services.Replace(ServiceDescriptor.Scoped<Novior.MentorAgent.Core.IMentorRecipeRunner>(sp =>
             sp.GetRequiredService<HubRecipeRunner>() is { IsBound: true } hub ? hub : new Novior.MentorAgent.Core.MentorHostRecipeRunner(sp)));
 
+        // Story 1863 — the UI actions of a hub client that answers them wait for the outcome it sends.
+        services.TryAddScoped<HubUIActionRunner>();
+
         // ── Message size for image attachments (roadmap #13) ──────────────────
         // Image attachments ride inside the SendMessage hub invocation as base64. SignalR's
         // default MaximumReceiveMessageSize is 32 KB — smaller than any real photo — and when a

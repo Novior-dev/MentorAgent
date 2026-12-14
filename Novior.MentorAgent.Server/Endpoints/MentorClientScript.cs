@@ -19,14 +19,27 @@ namespace Novior.MentorAgent.Server.Endpoints;
 /// of the application, so it is served to anyone, with no authorization: a module script is loaded without the
 /// front end's bearer token.
 /// </para>
+/// <para>
+/// Story 1837 — beside it, <see cref="ObserverPath"/> and <see cref="ReaderPath"/>: the observation of the pages of story
+/// 1640 (<c>page.observe</c>), the same two files the Blazor widget imports, served as the script is. The script loads them
+/// with <c>import()</c> only when the application observes its pages (<c>GetPageObservation</c> on the hub).
+/// </para>
 /// </summary>
 internal static class MentorClientScript
 {
     /// <summary>Where the script is served, under the application's base path.</summary>
     internal const string Path = "/mentor/agent.js";
 
+    /// <summary>Story 1837 — the observer of the pages, beside the script: it imports the reader by its name, from beside it.</summary>
+    internal const string ObserverPath = "/mentor/MentorPageObserver.js";
+
+    /// <summary>Story 1837 — the reader of the pages, the scan's, which the observer imports.</summary>
+    internal const string ReaderPath = "/mentor/MentorPageReader.js";
+
     private const string RunnerResource = "Novior.MentorAgent.Server.MentorRecipeRunner.js";
     private const string ClientResource = "Novior.MentorAgent.Server.MentorAgentClient.js";
+    private const string ObserverResource = "Novior.MentorAgent.Server.MentorPageObserver.js";
+    private const string ReaderResource = "Novior.MentorAgent.Server.MentorPageReader.js";
 
     /// <summary>
     /// The version the README's address carries (<c>?v=</c>, as the widget's assets since BUG-209): the package's,
@@ -36,17 +49,26 @@ internal static class MentorClientScript
         (typeof(MentorClientScript).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             ?? typeof(MentorClientScript).Assembly.GetName().Version?.ToString(3) ?? "0").Split('+')[0];
 
-    private static readonly Lazy<(byte[] Body, string ETag)> Built = new(Build);
+    /// <summary>The modules served, each built once: the script, then the observation's two.</summary>
+    private static readonly (string Path, Lazy<(byte[] Body, string ETag)> Built)[] Modules =
+    [
+        (Path, Module(() => Read(RunnerResource) + "\r\n" + Read(ClientResource))),
+        (ObserverPath, Module(() => Read(ObserverResource))),
+        (ReaderPath, Module(() => Read(ReaderResource))),
+    ];
 
     /// <summary>The script as served: the runner, then the part for the front end.</summary>
-    internal static string Text => System.Text.Encoding.UTF8.GetString(Built.Value.Body);
+    internal static string Text => TextOf(Path);
 
-    private static (byte[], string) Build()
+    /// <summary>A module as served, by its path.</summary>
+    internal static string TextOf(string path)
+        => System.Text.Encoding.UTF8.GetString(Modules.Single(m => m.Path == path).Built.Value.Body);
+
+    private static Lazy<(byte[] Body, string ETag)> Module(Func<string> text) => new(() =>
     {
-        var text = Read(RunnerResource) + "\r\n" + Read(ClientResource);
-        var body = System.Text.Encoding.UTF8.GetBytes(text);
+        var body = System.Text.Encoding.UTF8.GetBytes(text());
         return (body, "\"" + Convert.ToHexString(SHA256.HashData(body))[..32] + "\"");
-    }
+    });
 
     private static string Read(string name)
     {
@@ -56,26 +78,39 @@ internal static class MentorClientScript
         return reader.ReadToEnd();
     }
 
-    /// <summary>Maps the script; <paramref name="transports"/> are the hub's conventions, of which it takes the CORS.</summary>
+    /// <summary>
+    /// Maps the script and the observation's two modules; <paramref name="transports"/> are the hub's conventions, of
+    /// which each takes the CORS. Returns the script's endpoint.
+    /// </summary>
     internal static IEndpointConventionBuilder Map(IEndpointRouteBuilder endpoints, Action<IEndpointConventionBuilder>? transports)
     {
-        var script = endpoints.MapGet(Path, Serve).AllowAnonymous().ExcludeFromDescription();
+        Recorder? recorded = null;
         if (transports is not null)
         {
-            var recorded = new Recorder();
+            recorded = new Recorder();
             transports(recorded);
-            script.Add(builder =>
-            {
-                foreach (var cors in recorded.Cors())
-                    builder.Metadata.Add(cors);
-            });
         }
-        return script;
+
+        IEndpointConventionBuilder? script = null;
+        foreach (var (path, built) in Modules)
+        {
+            var module = endpoints.MapGet(path, (HttpContext http) => Serve(http, built.Value)).AllowAnonymous().ExcludeFromDescription();
+            if (recorded is { } hub)
+            {
+                module.Add(builder =>
+                {
+                    foreach (var cors in hub.Cors())
+                        builder.Metadata.Add(cors);
+                });
+            }
+            script ??= module;
+        }
+        return script!;
     }
 
-    private static IResult Serve(HttpContext http)
+    private static IResult Serve(HttpContext http, (byte[] Body, string ETag) module)
     {
-        var (body, etag) = Built.Value;
+        var (body, etag) = module;
         var headers = http.Response.Headers;
         headers.ETag = etag;
         headers.XContentTypeOptions = "nosniff";

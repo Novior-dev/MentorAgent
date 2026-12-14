@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
 using FluentAssertions;
+using FluentAssertions.Execution;
 using Novior.MentorAgent.Abstractions.Interfaces;
 using Novior.MentorAgent.Abstractions.Models;
 using Novior.MentorAgent.Extensions;
@@ -54,7 +55,9 @@ public sealed class RuntimeOptionsTests
         OptionNames.Except(MentorRuntimeOptions.Declared.Keys).Should().BeEmpty(
             "an option without [MentorOptionReadAt] has not been decided: Startup if it is read before the application " +
             "starts, Session or Turn — with a test — if a change made while it runs applies");
-        MentorRuntimeOptions.Declared.Keys.Should().BeSubsetOf(OptionNames);
+        // Story 2036 — and those of MentorOptions.AutoMentor that declare it, by their dotted path.
+        MentorRuntimeOptions.Declared.Keys.Where(k => !k.Contains('.')).Should().BeSubsetOf(OptionNames);
+        MentorRuntimeOptions.Declared.Keys.Where(k => k.Contains('.')).Should().Equal("AutoMentor.NavigateToRoutes");
     }
 
     [Fact]
@@ -117,11 +120,227 @@ public sealed class RuntimeOptionsTests
             RegexOptions.Singleline);
         section.Success.Should().BeTrue("the README has a section «Changing options while the application runs»");
 
-        var listed = Regex.Matches(section.Groups[1].Value, @"^\|\s*`(?<name>\w+)`\s*\|\s*(?<when>Turn|Session)\s*\|",
+        var listed = Regex.Matches(section.Groups[1].Value, @"^\|\s*`(?<name>[\w.]+)`\s*\|\s*(?<when>Turn|Session)\s*\|",
                 RegexOptions.Multiline)
             .ToDictionary(m => m.Groups["name"].Value, m => Enum.Parse<MentorOptionReadAt>(m.Groups["when"].Value));
 
         listed.Should().BeEquivalentTo(MentorRuntimeOptions.Changeable);
+    }
+
+    // ── The narrower way (story 1898) ────────────────────────────────────────────
+
+    /// <summary>The options that are not a limit: no value is narrower than another, and each says why.</summary>
+    private static readonly string[] NotALimit =
+    [
+        nameof(MentorOptions.Language), nameof(MentorOptions.MentorshipLevel), nameof(MentorOptions.EnableRichResponses),
+        nameof(MentorOptions.ConfirmationMessage), nameof(MentorOptions.ActionPolicyTimeout),
+        nameof(MentorOptions.EnableActionFeedback),
+    ];
+
+    /// <summary>
+    /// The nine options the console sets, as it orders them: <c>LibraryOptions.All</c> in
+    /// <c>src/Novior.MentorAgent.Console.Contracts/Bridge/LibraryOptions.cs</c> of Novior.MentorAgent.Console, at
+    /// d7b4cc1 (development, 09/12/2026), with its <c>LibraryOptionOrder</c>. The console's story that adds an option
+    /// adds it here.
+    /// </summary>
+    private static readonly (string Name, MentorOptionReadAt ReadAt, string Order)[] ConsoleOptions =
+    [
+        ("EnableSafetyCheck", MentorOptionReadAt.Turn, "TrueIsNarrower"),
+        ("RefuseOutOfScope", MentorOptionReadAt.Session, "TrueIsNarrower"),
+        ("RateLimitPerUser", MentorOptionReadAt.Turn, "LowerIsNarrowerZeroIsUnlimited"),
+        ("RateLimitWindowSecs", MentorOptionReadAt.Turn, "HigherIsNarrower"),
+        ("ToolFilterMaxTools", MentorOptionReadAt.Session, "LowerIsNarrower"),
+        ("MaxSessionMessages", MentorOptionReadAt.Session, "LowerIsNarrowerZeroIsUnlimited"),
+        ("ConfirmationTimeout", MentorOptionReadAt.Turn, "LowerIsNarrowerZeroIsUnlimited"),
+        ("EnableGenerativeCards", MentorOptionReadAt.Turn, "FalseIsNarrower"),
+        ("ProactiveNextSteps", MentorOptionReadAt.Session, "FalseIsNarrower"),
+    ];
+
+    /// <summary>
+    /// The same nine as the bridge sets them: <c>LibraryOptions.Table</c> in
+    /// <c>src/Novior.MentorAgent.Bridge.Client/Runtime/LibraryOptions.cs</c> of Novior.MentorAgent.Bridge, at 345aeb3
+    /// (development, 09/12/2026), with its <c>LibraryOptionWay</c>, which tells a count from a duration.
+    /// </summary>
+    private static readonly (string Name, string Way)[] BridgeOptions =
+    [
+        ("EnableSafetyCheck", "TurnedOn"), ("RefuseOutOfScope", "TurnedOn"), ("RateLimitPerUser", "Limit"),
+        ("RateLimitWindowSecs", "Window"), ("ToolFilterMaxTools", "Cap"), ("MaxSessionMessages", "Limit"),
+        ("ConfirmationTimeout", "Timeout"), ("EnableGenerativeCards", "TurnedOff"), ("ProactiveNextSteps", "TurnedOff"),
+    ];
+
+    /// <summary>Each of the bridge's six ways is one way of the library and one type of value.</summary>
+    private static readonly Dictionary<string, (MentorOptionNarrowing Narrowing, Type ValueType)> BridgeWays = new()
+    {
+        ["TurnedOn"] = (MentorOptionNarrowing.TrueIsNarrower, typeof(bool)),
+        ["TurnedOff"] = (MentorOptionNarrowing.FalseIsNarrower, typeof(bool)),
+        ["Cap"] = (MentorOptionNarrowing.LowerIsNarrower, typeof(int)),
+        ["Window"] = (MentorOptionNarrowing.HigherIsNarrower, typeof(int)),
+        ["Limit"] = (MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited, typeof(int)),
+        ["Timeout"] = (MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited, typeof(TimeSpan)),
+    };
+
+    private static readonly Type[] NumberTypes = [typeof(int), typeof(TimeSpan)];
+
+    private static MentorRuntimeOption Changeable(string name)
+        => MentorRuntimeOptions.ChangeableOptions.Single(o => o.Name == name);
+
+    /// <summary>The property an option of the catalogue names: one of MentorOptions, or by its dotted path one of MentorOptions.AutoMentor.</summary>
+    private static PropertyInfo PropertyOf(string name)
+        => name.Split('.') is [var owner, var nested]
+            ? typeof(MentorOptions).GetProperty(owner)!.PropertyType.GetProperty(nested)!
+            : typeof(MentorOptions).GetProperty(name)!;
+
+    /// <summary>The options a console or the bridge may change in 1.6.0, in the catalogue's order.</summary>
+    private static readonly string[] ChangeableIn160 =
+    [
+        "Language", "MentorshipLevel", "ProactiveNextSteps", "EnableRichResponses", "EnableGenerativeCards",
+        "ConfirmationMessage", "ConfirmationTimeout", "ActionPolicyTimeout", "RefuseOutOfScope", "MaxSessionMessages",
+        "ToolFilterMaxTools", "CheckAnnouncedActions", "EnableActionFeedback", "EnableSafetyCheck", "RateLimitPerUser",
+        "RateLimitWindowSecs",
+    ];
+
+    [Fact]
+    public void The_changeable_options_are_those_of_160_and_AutoMentor_NavigateToRoutes_only_story_2036()
+    {
+        // A name more is a name more in the bridge's contract: the dotted paths of MentorOptions.AutoMentor enter only
+        // when the property declares when it is read, and only NavigateToRoutes does.
+        MentorRuntimeOptions.ChangeableOptions.Select(o => o.Name).Should().Equal(
+            [.. ChangeableIn160, "AutoMentor.NavigateToRoutes"]);
+
+        var navigate = Changeable("AutoMentor.NavigateToRoutes");
+        navigate.ReadAt.Should().Be(MentorOptionReadAt.Session);
+        navigate.Narrowing.Should().Be(MentorOptionNarrowing.FalseIsNarrower);
+        navigate.ValueType.Should().Be(typeof(bool));
+        MentorRuntimeOptions.IsChangeable("AutoMentor.NavigateToRoutes").Should().BeTrue();
+        MentorRuntimeOptions.IsChangeable("AutoMentorNavigateToRoutes").Should().BeFalse("the contract's flat name is the bridge's to map");
+        MentorRuntimeOptions.IsChangeable("AutoMentor.navigateToRoutes").Should().BeFalse("the comparison is ordinal");
+        MentorRuntimeOptions.IsChangeable("AutoMentor.NavigationLimit").Should().BeFalse("read once, at startup");
+        MentorRuntimeOptions.IsChangeable("AutoMentor.Enabled").Should().BeFalse("read once, at startup");
+    }
+
+    /// <summary>The documentation comment and the attributes above the property <paramref name="property"/>.</summary>
+    private static string DocumentationOf(string source, string property)
+    {
+        static bool IsDocumentation(string line)
+            => line.TrimStart() is var text && (text.StartsWith("///", StringComparison.Ordinal) || text.StartsWith('['));
+
+        var lines = source.Replace("\r\n", "\n").Split('\n');
+        var at = Array.FindIndex(lines, l => Regex.IsMatch(l, $@"^\s*public\s.*\s{property}\s*\{{"));
+        if (at < 0) return "";
+        var start = at;
+        while (start > 0 && IsDocumentation(lines[start - 1])) start--;
+        return string.Join("\n", lines[start..at]);
+    }
+
+    [Fact]
+    public void Every_changeable_option_says_which_way_is_narrower_or_why_none_is()
+    {
+        MentorRuntimeOptions.Changeable.Should().NotBeEmpty();
+        using var scope = new AssertionScope();
+        foreach (var name in MentorRuntimeOptions.Changeable.Keys)
+        {
+            var way = PropertyOf(name).GetCustomAttribute<MentorOptionNarrowingAttribute>();
+            way.Should().NotBeNull($"{name} can be changed while the application runs, so it says which way is narrower " +
+                                   "or why none is, with [MentorOptionNarrowing]");
+            if (way is null) continue;
+            if (way.Narrowing == MentorOptionNarrowing.None)
+                way.Reason.Should().NotBeNullOrWhiteSpace($"{name} is not a limit, and says why");
+            else
+                way.Reason.Should().BeNull($"{name} has a narrower way: a reason is only for an option without one");
+        }
+    }
+
+    [Fact]
+    public void The_catalogue_gives_each_changeable_option_as_its_property_declares_it()
+    {
+        var options = MentorRuntimeOptions.ChangeableOptions;
+
+        options.Select(o => o.Name).Should().OnlyHaveUniqueItems().And.BeEquivalentTo(MentorRuntimeOptions.Changeable.Keys);
+        var top = options.TakeWhile(o => !o.Name.Contains('.')).ToList();
+        top.Select(o => typeof(MentorOptions).GetProperty(o.Name)!.MetadataToken).Should().BeInAscendingOrder(
+            "the options come in the order MentorOptions declares them");
+        options.Skip(top.Count).Should().OnlyContain(o => o.Name.StartsWith("AutoMentor.", StringComparison.Ordinal),
+            "story 2036: the options of MentorOptions.AutoMentor come after, by their dotted path");
+
+        using (new AssertionScope())
+        {
+            foreach (var option in options)
+            {
+                var property = PropertyOf(option.Name);
+                var way = property.GetCustomAttribute<MentorOptionNarrowingAttribute>();
+                option.ReadAt.Should().Be(MentorRuntimeOptions.Changeable[option.Name], option.Name);
+                option.Narrowing.Should().Be(way?.Narrowing ?? MentorOptionNarrowing.None, option.Name);
+                option.NoNarrowingReason.Should().Be(way?.Reason, option.Name);
+                option.ValueType.Should().Be(property.PropertyType, option.Name);
+            }
+        }
+
+        Changeable(nameof(MentorOptions.EnableSafetyCheck)).Should().Be(new MentorRuntimeOption(
+            nameof(MentorOptions.EnableSafetyCheck), MentorOptionReadAt.Turn, MentorOptionNarrowing.TrueIsNarrower, null,
+            typeof(bool)));
+        Changeable(nameof(MentorOptions.ConfirmationTimeout)).Should().Be(new MentorRuntimeOption(
+            nameof(MentorOptions.ConfirmationTimeout), MentorOptionReadAt.Turn,
+            MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited, null, typeof(TimeSpan)));
+        Changeable(nameof(MentorOptions.CheckAnnouncedActions)).Narrowing.Should().Be(MentorOptionNarrowing.TrueIsNarrower,
+            "a check that is on is the narrower, though the console does not set it");
+        options.Where(o => o.Narrowing == MentorOptionNarrowing.None).Select(o => o.Name).Should().BeEquivalentTo(NotALimit);
+        Changeable(nameof(MentorOptions.Language)).NoNarrowingReason.Should().Be("A language is no narrower than another.");
+    }
+
+    [Fact]
+    public void The_narrower_way_fits_the_type_of_the_option()
+    {
+        // So an option added with a way its value cannot have fails here, before a console compares two of its values.
+        var source = File.ReadAllText(Path.Combine(RepoFiles.Root, "Novior.MentorAgent", "Options", "MentorOptions.cs"));
+        using var scope = new AssertionScope();
+        foreach (var option in MentorRuntimeOptions.ChangeableOptions)
+        {
+            switch (option.Narrowing)
+            {
+                case MentorOptionNarrowing.TrueIsNarrower or MentorOptionNarrowing.FalseIsNarrower:
+                    option.ValueType.Should().Be(typeof(bool), $"{option.Name} is {option.Narrowing}");
+                    break;
+                case MentorOptionNarrowing.LowerIsNarrower or MentorOptionNarrowing.HigherIsNarrower:
+                    NumberTypes.Should().Contain(option.ValueType, $"{option.Name} is {option.Narrowing}");
+                    break;
+                case MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited:
+                    NumberTypes.Should().Contain(option.ValueType, $"{option.Name} is {option.Narrowing}");
+                    DocumentationOf(source, option.Name).Should().MatchRegex(
+                        @"(?is)(\b0\b|Zero\b)[^.]{0,60}?\b(disabled|no trimming|no limit)\b",
+                        $"{option.Name} is {option.Narrowing}, so its documentation says that zero lifts the limit");
+                    break;
+            }
+        }
+    }
+
+    [Fact]
+    public void The_options_the_console_sets_have_the_way_it_gives_them()
+    {
+        using var scope = new AssertionScope();
+        foreach (var (name, readAt, order) in ConsoleOptions)
+        {
+            MentorRuntimeOptions.IsChangeable(name).Should().BeTrue($"the console sets {name}");
+            if (!MentorRuntimeOptions.IsChangeable(name)) continue;
+            Changeable(name).ReadAt.Should().Be(readAt, name);
+            Changeable(name).Narrowing.ToString().Should().Be(order, $"the console orders {name} so");
+        }
+    }
+
+    [Fact]
+    public void The_options_the_bridge_sets_have_its_way_and_the_type_it_reads()
+    {
+        BridgeWays.Values.Should().OnlyHaveUniqueItems(
+            "each of the bridge's ways is one pair of the library's way and the type of the value, so they map one to one");
+        BridgeOptions.Select(o => o.Name).Should().BeEquivalentTo(ConsoleOptions.Select(o => o.Name),
+            "the console and the bridge set the same options");
+
+        using var scope = new AssertionScope();
+        foreach (var (name, way) in BridgeOptions)
+        {
+            MentorRuntimeOptions.IsChangeable(name).Should().BeTrue($"the bridge sets {name}");
+            if (!MentorRuntimeOptions.IsChangeable(name)) continue;
+            (Changeable(name).Narrowing, Changeable(name).ValueType).Should().Be(BridgeWays[way], $"the bridge gives {name} the way {way}");
+        }
     }
 
     // ── Turn: the next turn of the same session sees the change ──────────────────

@@ -23,4 +23,5 @@ the browser, the Edge or Chrome installed, runs on the machine that runs the com
 It clicks with the accounts you give it: run it on a test environment, never on real data.
 
 The full guide, with the options, the exit codes and the limits, is in the README of Novior.MentorAgent, section
-«The scan of the pages».
+«The scan of the pages». The scan in CI next to the other ways the AutoMentor learns the pages is in
+[AUTOMENTOR.md](https://github.com/Novior-dev/MentorAgent/blob/main/AUTOMENTOR.md).

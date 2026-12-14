@@ -160,7 +160,31 @@ public static class ServerEndpointExtensions
             var sp = connection.Services;
             if (OwnershipCheck(sp, http) is { } denied) return denied;
             sp.GetRequiredService<IMentorOrchestrator>().CancelCurrentRequest();
+            // Story 1863: a UI action waiting for the browser ends with the turn, after its token is cancelled.
+            sp.GetService<HubUIActionRunner>()?.CancelWaiting();
             return Results.Ok();
+        });
+
+        // POST /mentor/ui-action-result?connectionId=…&runId=…&ok=true|false&error=<type>
+        //
+        // Story 1863 — what a client that answers its UI actions sends for UIActionRun: the page ran the action, or it
+        // threw an exception of that type. HTTP for the reason of approve and cancel: the turn that waits for the answer is
+        // the connection's hub call. Ownership-checked like them (BUG-058): someone else's answer would decide another
+        // user's action. The type is an identifier and nothing else, never the exception's message, which can carry
+        // personal data; it is required when the action failed. The run id is the server's and is answered once; any
+        // other is 404.
+        endpoints.MapPost("/mentor/ui-action-result", (string connectionId, Guid runId, bool ok, string? error,
+            MentorHubScopes scopes, HttpContext http) =>
+        {
+            if (ok ? error is not null : !IsClientExceptionType(error))
+                return Results.BadRequest();
+            using var connection = scopes.TryEnter(connectionId);   // BUG-254: not disposed under the request
+            if (connection is null) return Results.NotFound();
+            var sp = connection.Services;
+            if (OwnershipCheck(sp, http) is { } denied) return denied;
+            return sp.GetService<HubUIActionRunner>()?.Complete(runId, ok, error) == HubUIActionRunner.Answered.Taken
+                ? Results.Ok()
+                : Results.NotFound();
         });
 
         // POST /mentor/recipe-result?connectionId=…&runId=…&done=true|false&step=N&reason=…
@@ -436,6 +460,11 @@ public static class ServerEndpointExtensions
     /// <summary>A reason of the recipes' runner: a short word of lowercase letters and hyphens ("no-row").</summary>
     private static bool IsRecipeReason(string? reason)
         => reason is { Length: > 0 and <= 32 } && reason.All(c => c is (>= 'a' and <= 'z') or '-');
+
+    /// <summary>Story 1863 — the type of a client's exception: an ASCII identifier, dots allowed, at most 128 characters.</summary>
+    internal static bool IsClientExceptionType(string? type)
+        => type is { Length: > 0 and <= 128 }
+           && type.All(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '.');
 
     private static IResult? OwnershipCheck(IServiceProvider connectionScope, HttpContext http)
     {

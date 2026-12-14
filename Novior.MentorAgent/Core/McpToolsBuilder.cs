@@ -171,7 +171,7 @@ internal sealed class McpToolsBuilder : IAsyncDisposable
                     if (_serverOf.TryAdd(tool.Name, server.Name)
                         && rules?.RequiredRoles is { Length: > 0 } roles)
                         _rolesOf[tool.Name] = roles;
-                    found.Add(new(tool.Name, [.. rules?.RequiredRoles ?? []], confirmed, rules?.ReadOnly));
+                    found.Add(new(tool.Name, [.. rules?.RequiredRoles ?? []], confirmed, rules?.ReadOnly, tool.Description));
                     addedCount++;
 
                     // Story 760 — the application's word on reading wins over the server's readOnlyHint; a

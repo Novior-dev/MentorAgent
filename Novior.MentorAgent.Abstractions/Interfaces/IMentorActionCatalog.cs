@@ -50,4 +50,25 @@ public interface IMentorActionCatalog
     /// </para>
     /// </summary>
     IReadOnlyList<MentorMcpToolInfo> GetMcpTools() => [];
+
+    /// <summary>
+    /// What the gate would offer the user of <paramref name="query"/> on its surface, action by action, and why: off,
+    /// left out for the roles or by a policy, asking for a confirmation, or allowed — by the code the gate runs, with the
+    /// application's <see cref="IMentorActionGovernor"/> and <see cref="IMentorActionPolicy"/> instances, for the
+    /// coordinator's, the specialists' and the team members' actions and the tools of the MCP servers the application
+    /// consumes. For an administration page that shows what a role may do, before anybody tries.
+    /// <para>
+    /// Nothing runs: no action, no model, no turn and no session. The user is described, never signed in: it is set as
+    /// the user of no scope. The governor and the policies are asked, in a scope of their own, with
+    /// <see cref="MentorActionRequest.IsPreview"/> set; no <see cref="IMentorActionObserver"/> hears of it, and nothing is
+    /// written. What it does not evaluate is listed in <see cref="MentorGateReport.NotEvaluated"/>.
+    /// </para>
+    /// <para>
+    /// <see langword="null"/> means "not evaluated", never "no action offered": a catalogue written before this member,
+    /// and the MCP server's surface (<see cref="MentorActionSurface.Mcp"/>), which decides by rules of
+    /// its own in Novior.MentorAgent.Server (<see cref="MentorGateQuery.Surface"/>).
+    /// </para>
+    /// </summary>
+    ValueTask<MentorGateReport?> EvaluateGateAsync(MentorGateQuery query, CancellationToken cancellationToken = default)
+        => ValueTask.FromResult<MentorGateReport?>(null);
 }

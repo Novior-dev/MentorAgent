@@ -91,6 +91,40 @@ internal sealed class MentorActionGovernance
     }
 
     /// <summary>
+    /// Story 1879 — what a session offers of one action, as the session is built (stories 1549, 1546, 1547, 1548, 2215):
+    /// whether it is on, then its roles, then — with those roles in the request — its confirmation and, when
+    /// <paramref name="describe"/>, the description the model reads. The first answer that leaves the action out ends the
+    /// questions: off, or a governor that failed. One place for the order, which the session's tools and an evaluation of
+    /// the gate (<see cref="MentorGatePreview"/>) both follow.
+    /// </summary>
+    internal async ValueTask<GovernedOffer> OfferAsync(MentorActionRequest request, bool enabledByDefault, bool describe,
+        CancellationToken ct)
+    {
+        var enabled = await IsEnabledAsync(request, enabledByDefault, ct);
+        if (!enabled.Enabled)
+            return new(enabled.Failed ? GovernedOfferState.Failed : GovernedOfferState.Off, ExceptionType: enabled.ExceptionType);
+
+        // Story 1546 — a governor that fails on the roles leaves the action out, as one that fails on whether it is on.
+        var governed = await RequiredRolesAsync(request, ct);
+        if (governed.Failed) return new(GovernedOfferState.Failed, ExceptionType: governed.ExceptionType);
+
+        // Story 1547 — and one that fails on the confirmation, after the roles, with the roles the session gives.
+        var withRoles = governed.Roles is { } roles ? request with { RequiredRoles = roles } : request;
+        var confirmation = await ConfirmationAsync(withRoles, ct);
+        if (confirmation.Failed) return new(GovernedOfferState.Failed, ExceptionType: confirmation.ExceptionType);
+
+        // Story 1548 — and one that fails on the description the model reads, asked last.
+        string? description = null;
+        if (describe)
+        {
+            var described = await DescriptionAsync(withRoles, ct);
+            if (described.Failed) return new(GovernedOfferState.Failed, ExceptionType: described.ExceptionType);
+            description = described.Description;
+        }
+        return new(GovernedOfferState.On, governed.Roles, confirmation.Choice, description);
+    }
+
+    /// <summary>
     /// One question to the governor, bounded by <see cref="MentorOptions.ActionPolicyTimeout"/>: its answer, or the
     /// failure when it threw or did not answer in time. Without a governor the answer is the default: the code's.
     /// </summary>
@@ -175,3 +209,24 @@ internal readonly record struct GovernorConfirmation(MentorConfirmationChoice Ch
 /// the action is not offered then, with the exception's type when it threw.
 /// </summary>
 internal readonly record struct GovernorDescription(string? Description, bool Failed = false, string? ExceptionType = null);
+
+/// <summary>Story 1879 — whether a session offers an action, by the governance: on, off, or the governor failed.</summary>
+internal enum GovernedOfferState
+{
+    On,
+    Off,
+    Failed,
+}
+
+/// <summary>
+/// Story 1879 — what the governance decided about one action as a session is built
+/// (<see cref="MentorActionGovernance.OfferAsync"/>): whether it is offered and, when it is, the roles the governor gives
+/// it (null for the code's), its answer about the confirmation and the description it gives (null for the code's). The
+/// exception's type when the governor threw.
+/// </summary>
+internal readonly record struct GovernedOffer(
+    GovernedOfferState State,
+    string[]? Roles = null,
+    MentorConfirmationChoice Confirmation = MentorConfirmationChoice.Code,
+    string? Description = null,
+    string? ExceptionType = null);

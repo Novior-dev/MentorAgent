@@ -412,6 +412,35 @@ public sealed class ObservationTests
     }
 
     [Fact]
+    [Trait("Rule", "page.observe-private")]
+    public void A_selector_whose_check_runs_out_of_time_is_left_out_BUG_302()
+    {
+        // BUG-302 — the check of an observed selector has a timeout: on a busy machine a match of microseconds whose thread
+        // was held up past it threw out of Observe, and that tab stopped observing. A pattern that always runs out of time
+        // stands for the busy machine.
+        var slow = new System.Text.RegularExpressions.Regex(@"^(\w+\s?)*$", System.Text.RegularExpressions.RegexOptions.None,
+            TimeSpan.FromMilliseconds(1));
+        var kept = true;
+
+        var check = () => kept = MentorUiManifest.IsObservedSelector(new string('a', 40) + "!", slow);
+
+        check.Should().NotThrow("a check that runs out of time is a selector not kept");
+        kept.Should().BeFalse();
+    }
+
+    [Fact]
+    [Trait("Rule", "page.observe-private")]
+    public void The_check_of_an_observed_selector_does_not_backtrack_BUG_302()
+    {
+        MentorUiManifest.ObservedSelector.Options.Should().HaveFlag(System.Text.RegularExpressions.RegexOptions.NonBacktracking,
+            "its time is then linear in the selector, and no selector a browser sends makes it run out of time");
+        MentorUiManifest.IsObservedSelector("main > form > button[data-mentor-id=\"order.save\"]").Should().BeTrue();
+        MentorUiManifest.IsObservedSelector("main > div:nth-of-type(2) > a").Should().BeTrue();
+        MentorUiManifest.IsObservedSelector("button#save").Should().BeFalse();
+        MentorUiManifest.IsObservedSelector("main > a.record").Should().BeFalse();
+    }
+
+    [Fact]
     [Trait("Rule", "page.observe-off")]
     public void With_ObservePages_off_nothing_is_observed_and_the_widget_does_not_start()
     {

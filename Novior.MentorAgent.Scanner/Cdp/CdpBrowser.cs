@@ -147,7 +147,14 @@ internal sealed class CdpBrowser : IAsyncDisposable
             }
             finally
             {
-                EndAndDelete(job, profile);   // BUG-284
+                try
+                {
+                    EndAndDelete(job, profile, process);   // BUG-284, BUG-297
+                }
+                finally
+                {
+                    process.Dispose();
+                }
             }
             throw;
         }
@@ -391,9 +398,16 @@ internal sealed class CdpBrowser : IAsyncDisposable
         }
         finally
         {
-            // BUG-255: also when the stop fails, the job and the profile do not stay behind; BUG-284: the profile once the
-            // job's processes are gone.
-            EndAndDelete(Job, _profile!);
+            // BUG-255: also when the stop fails, the job and the profile do not stay behind; BUG-284, BUG-297: the profile
+            // once the browser's processes have ended.
+            try
+            {
+                EndAndDelete(Job, _profile!, _process);
+            }
+            finally
+            {
+                _process.Dispose();
+            }
         }
     }
 
@@ -418,10 +432,6 @@ internal sealed class CdpBrowser : IAsyncDisposable
         {
             // Exited meanwhile, or a helper that cannot be killed from here: the job closes what is left.
         }
-        finally
-        {
-            process.Dispose();
-        }
     }
 
     /// <summary>
@@ -436,19 +446,21 @@ internal sealed class CdpBrowser : IAsyncDisposable
     /// <summary>How many times the profile is deleted, 200 ms apart, before it is left to the next scan.</summary>
     internal const int ProfileAttempts = 25;
 
-    /// <summary>BUG-284: how long the profile waits for the processes of the browser's job to be gone.</summary>
+    /// <summary>BUG-284: how long the profile waits for the browser's processes to have ended.</summary>
     internal static readonly TimeSpan JobWait = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// BUG-284: ends what of the browser is left in <paramref name="job"/>, deletes <paramref name="profile"/> once the job's
-    /// processes are gone, and closes the job. Without a job (not Windows, or Windows refused it) nothing is waited for.
+    /// BUG-284: ends what of the browser is left in <paramref name="job"/>, deletes <paramref name="profile"/> once the
+    /// browser's processes have ended, and closes the job. BUG-297: on Windows each of the job's processes, through the
+    /// handles <see cref="BrowserJob.TerminateAndHold"/> holds, not the job's count, which drops before a process lets its
+    /// files go; and on every system the browser's own <paramref name="process"/>, also where there is no job.
     /// </summary>
-    internal static void EndAndDelete(BrowserJob? job, string profile)
+    internal static void EndAndDelete(BrowserJob? job, string profile, Process process)
     {
         try
         {
-            job?.Terminate();
-            DeleteProfile(profile, () => job is null || job.IsEmpty, JobWait);
+            job?.TerminateAndHold();
+            DeleteProfile(profile, () => HasEnded(process) && (job is null || job.Ended), JobWait);
         }
         finally
         {
@@ -456,16 +468,52 @@ internal sealed class CdpBrowser : IAsyncDisposable
         }
     }
 
+    /// <summary>Whether <paramref name="process"/> has ended; one this process cannot ask about counts as ended.</summary>
+    private static bool HasEnded(Process process)
+    {
+        try
+        {
+            return process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// BUG-284: <paramref name="profile"/> deleted once <paramref name="processesGone"/> says the browser's processes are
     /// gone, waited for at most <paramref name="wait"/>. A process killed on a busy machine keeps its files open until it
     /// is gone, which took longer than the 5 seconds the profile was tried for, and the profile stayed on the disk.
+    /// BUG-297: while it waits the profile is tried every 200 ms, and the wait ends as soon as it is gone: on a very busy
+    /// machine a process that holds none of its files, a renderer, could take more than 30 seconds to end.
     /// </summary>
     internal static void DeleteProfile(string profile, Func<bool> processesGone, TimeSpan wait)
     {
         var waited = Stopwatch.StartNew();
-        while (!processesGone() && waited.Elapsed < wait) Thread.Sleep(50);
+        while (!processesGone() && waited.Elapsed < wait)
+        {
+            if (TryDeleteProfile(profile)) return;
+            Thread.Sleep(ProfileRetry);
+        }
         DeleteProfile(profile);
+    }
+
+    /// <summary>How long apart the profile is tried while the browser's processes end.</summary>
+    internal static readonly TimeSpan ProfileRetry = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>BUG-297: deletes <paramref name="profile"/> if no file of it is held; a file still held is tried again.</summary>
+    private static bool TryDeleteProfile(string profile)
+    {
+        try
+        {
+            if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     internal static void DeleteProfile(string profile)

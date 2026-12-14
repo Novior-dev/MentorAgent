@@ -29,6 +29,166 @@ names of their time.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-14
+
+The action governor now decides the tools of the MCP servers the application consumes too: **breaking** for a
+governor that decides by the tool's name alone, which should check `MentorActionRequest.Provenance` (under Changed).
+The README's [Versioning and support](https://github.com/Novior-dev/MentorAgent/blob/main/Novior.MentorAgent/README.md#versioning-and-support)
+now says so: a minor version may change how a documented extension point is called, when a feature needs it, and
+the change is marked **Breaking** here. `IMentorActionCatalog.EvaluateGateAsync` says what the gate would offer a
+user before anybody tries, `MentorRuntimeOptions.ChangeableOptions` lists the options that can change while the
+application runs and which way each narrows, and the metrics count per model and provider. `/mentor/agent.js`
+observes the pages of React, Angular and other front ends, a client of the hub can answer the UI actions it runs, as
+the WebAssembly widget now does, and with `AutoMentor.NavigateToRoutes` the AutoMentor reaches the host's pages read
+from the routes. Fixes for the scan and the observation of the pages on a busy machine, two patterns whose time grew
+with their input, and the check of announced actions after a turn that only read. New in the repository:
+AUTOMENTOR.md, a guide to the AutoMentor.
+
+### Security
+
+- **All packages:** CVE-2026-128145 (GHSA-jhxf-6qff-p2jg), a denial of service in the validation of JSON and CBOR,
+  is in the .NET runtime up to 10.0.15, not in the packages, and nothing in them changes. Update the .NET runtime of
+  your hosts to 10.0.16 or later, and the one Novior.MentorAgent.Cli runs on, which is the runtime installed on the
+  machine; the same update fixes the application for CVE-2026-136568 (under 1.6.0). An application that references
+  System.Text.Json, System.Formats.Cbor or Microsoft.Bcl.Cryptography directly should raise them to 10.0.16 too.
+
+### Added
+
+- **Novior.MentorAgent:** the action governor (`IMentorActionGovernor`) now decides the tools of the MCP servers the
+  application consumes too: whether each is on, the roles it requires and whether the user confirms it. It is asked
+  once as a session is built and again at every call, with `Provenance` = `McpServer` and the server's `Name` in
+  `ProvenanceName`. The code's word it answers in place of is the server's entry in `McpServers`: on, with the roles
+  and the confirmation of its `Tools`, then the server's `RequiresConfirmation`. The policies still decide after it,
+  it never offers a tool the server's `AllowedTools` leaves out, and the description stays the server's:
+  `GetDescriptionAsync` is not asked for these tools. A tool whose confirmation it takes away still counts as one that
+  changes data. `IMentorActionCatalog.GetMcpTools()` and the A2A card say what the code says. New rule in
+  ACTION-RULES.md: `mcp.governed`.
+- **Novior.MentorAgent:** `IMentorActionCatalog.EvaluateGateAsync(MentorGateQuery)` says what the gate would offer a
+  user on a surface, action by action and why, before anybody tries: for an administration page that shows what a
+  role may do. It runs the gate's own code — the governor, the roles, the policies' `IsAllowedAsync` at `Offer` and
+  the confirmation — for the coordinator's, the specialists' and the team members' actions and the tools of the MCP
+  servers the application consumes, and each `MentorGateEntry` says whether the action is offered and the
+  `MentorActionReasons` code a call would get. Nothing runs: no action, no model, no turn, no session; the user is
+  described by a `ClaimsPrincipal`, never signed in, and no observer hears of it. The governor and the policies are
+  asked with the new `MentorActionRequest.IsPreview` set, and must then have no effect of their own: count nothing
+  towards a limit, write no audit entry, send no notification. `MentorGateReport.NotEvaluated` lists what it does not
+  see (`MentorGateNotEvaluated`): the page's actions, tool filtering, the policies' decisions about a call's
+  arguments, the guardrails, MentorAgent's own tools, the agent sources and Native mode's auto-approval. `null` means
+  "not evaluated", never "no action offered": the MCP server's surface, which decides by rules of its own in
+  Novior.MentorAgent.Server, gives `null`, and so does a catalogue written before the member. New rule in
+  ACTION-RULES.md: `gate.preview`.
+- **Novior.MentorAgent:** `MentorRuntimeOptions.ChangeableOptions` gives every option that can be changed while the
+  application runs as a `MentorRuntimeOption`: its name, when it is read, which way its value narrows what MentorAgent
+  does (`MentorOptionNarrowing`: `TrueIsNarrower`, `FalseIsNarrower`, `LowerIsNarrower`, `HigherIsNarrower`,
+  `LowerIsNarrowerZeroIsUnlimited`, or `None` with the reason, for an option that is not a limit) and the type of its
+  value. For whoever may only tighten what the application's code set, such as a console that changes options while
+  the application runs: it no longer keeps its own table. `RateLimitWindowSecs` and `ToolFilterMaxTools` now say what a
+  value below 1 does: a window of zero or less starts again with every message, so the rate limit never refuses one;
+  a maximum below 1 counts as 1.
+- **Novior.MentorAgent:** `MentorModelUsage.Provider` names the provider of the client that served the model, as that
+  client reports it (`ChatClientMetadata.ProviderName`, `EmbeddingGeneratorMetadata.ProviderName`), or `null` when it
+  reports none. The metrics now count per model **and** provider: the same model id served by two providers — the
+  cheap and the strong model on two services with one deployment name — is two entries of
+  `MentorMetricsSnapshot.Models`, each with its own requests, tokens and kind, where it was one, and the dashboard names
+  the provider next to the model and lets you choose each. A call whose client reports no provider counts in the entry
+  of the one configured model with that id, and so does an entry of a snapshot saved by an earlier version. The name
+  is the client's, not the service's: the OpenAI client of Microsoft.Extensions.AI reports `openai` for OpenAI and for
+  Azure OpenAI alike, so the same id on those two stays one entry. `ModelPricing` is still keyed by the model id alone.
+- **Novior.MentorAgent.Server:** `/mentor/agent.js` observes the pages of a React, Angular or other front end as the
+  Blazor widget observes its own (`AutoMentor.ObservePages`). With the observation on, the page loads the widget's
+  observer and reader, now served beside the script as `/mentor/MentorPageObserver.js` and `/mentor/MentorPageReader.js`
+  with its CORS and cache, and sends what they read with `ReportObservedPage`; the server keeps an element once two
+  users saw it the same, with the widget's checks. A password, card data, a hidden or disabled element and anything
+  inside `data-mentor-exclude` never leave the browser. While the connection reconnects, at most 200 observed pages
+  wait and then leave in order. The new hub method `GetPageObservation` tells a client whether the application
+  observes its pages: with it off, the script loads no observer and sends nothing.
+- **Novior.MentorAgent.Abstractions, Novior.MentorAgent.Server:** a client of the hub can answer the UI actions it
+  runs. With `AnswersUIActions` in its page context (`answersUIActions` in JSON) it gets `UIActionRun` instead of
+  `UIActionRequested` and sends the outcome with `POST /mentor/ui-action-result`: the action is executed when the
+  page ran it, failed with the type of the exception, never its message, when the page threw, and failed with a
+  `TimeoutException` after 30 seconds without an answer; Stop ends the wait and stops the action. The WebAssembly
+  client of Novior.MentorAgent.Blazor answers. A client that does not set it gets `UIActionRequested` as before.
+  Changed rule in ACTION-RULES.md: `page.gated`.
+- **Novior.MentorAgent:** with `AutoMentor.NavigateToRoutes` (off by default; it can change while the application
+  runs and a new session reads it), the AutoMentor offers the host's pages read from the routes besides those with
+  `[MentorPage]`: `navigate_to` reaches them, and they are in the pages of the instructions, in "Sections" and among
+  the classifier's pages. Only the routes with no parameter of the host's own components enter, and only those the
+  session's user may open: `[Authorize]` and `[AllowAnonymous]`, or the fallback policy with neither; a policy that
+  cannot be evaluated leaves the page out. A route under a prefix of `AutoMentor.NavigationExclude` (`/Account` by
+  default) is left out; a list replaces the default, also from `appsettings.json`, where an empty array keeps the
+  default. At most `AutoMentor.NavigationLimit` (40) are offered, besides those with `[MentorPage]`. After
+  `navigate_to` to one of them that has recipes, in a Blazor circuit or a MAUI Blazor Hybrid app, the call waits up to
+  2 seconds for the app to show it, so the next request offers its recipes. In an application with interactivity per
+  page, a page rendered as static SSR loads in full and ends the widget's circuit: put it in `NavigationExclude`. With
+  the option off the pages are those with `[MentorPage]` alone, as before. New rule in ACTION-RULES.md:
+  `page.navigate-routes`.
+- **Repository:** AUTOMENTOR.md, a guide to the AutoMentor: turning it on, what the code decides and what a governor
+  decides, and the graphical actions in Blazor, React and Angular. The READMEs of Novior.MentorAgent,
+  Novior.MentorAgent.Scanner and Novior.MentorAgent.Cli link to it.
+
+### Changed
+
+- **Breaking — Novior.MentorAgent:** if you have written an action governor, it is now asked about the tools of the
+  MCP servers the application consumes too, so **a governor that decides by the tool's name alone should check
+  `MentorActionRequest.Provenance`**. A server's tool never has the name of one of the application's actions — the
+  session leaves such a tool out — so an answer written for an action never reaches it. An answer for a name the
+  application does not have, or the same answer for every name, now applies to the servers' tools of that name: a
+  governor that answers `false` for anything it does not know turns off every tool of the MCP servers. A governor that
+  answers `null`, `MentorConfirmationChoice.Code` or the code's own values leaves them as they were.
+- **Novior.MentorAgent.Blazor:** on WebAssembly the turn waits for a UI action's handler, for 30 seconds at most, and
+  a handler that throws fails the action, which the action observers receive with the type of its exception. Up to
+  1.6.0 the action counted as executed as soon as the server had sent it.
+
+### Fixed
+
+- **Novior.MentorAgent.Abstractions:** in the observation of the pages, two buttons of a form that each had a
+  `data-mentor-id` of their own, such as Save and Cancel, were sent as one element with no label, as if they were the
+  items of a list. An element with a `data-mentor-id` of its own is now observed as itself, with the selector the scan
+  gives it (BUG-301, S4, from 1.5.0).
+- **Novior.MentorAgent.Scanner:** on a busy machine the scan could read a WebAssembly app's page on its loading
+  screen, which stays still while the runtime downloads, and write it with no element, with no warning; a page the
+  last scan had read lost its elements, and `novior-mentor scan --fail-on-change` could end with 3. A page that shows
+  no element the manifest keeps yet is now waited for until one shows or `PageTimeout` ends. One still with none then
+  is named in a warning, and keeps what the last scan read of it, counted among the pages not read; a page with truly
+  nothing to act on makes each scan that reads it wait for `PageTimeout` (BUG-299, S3, from 1.5.0).
+- **Novior.MentorAgent.Cli:** when the scan's browser did not start, or stopped answering, `novior-mentor scan` ended
+  with an unhandled exception and its stack. It now writes one line that says why and ends with exit 1, as for any
+  scan that could not run (BUG-300, S4, from 1.5.0).
+- **Novior.MentorAgent:** on a busy machine, the check of a selector the observation of the pages sent could run out of
+  time: the exception stopped the observation of that tab or circuit, and on a WebAssembly client the server's log had
+  an Error. The check now runs with no backtracking, in a time linear in the selector, and one that still runs out of
+  time leaves the element out (BUG-302, S4, from 1.5.0).
+- **Novior.MentorAgent:** with `EnableImageInput`, an image attachment's URL had no limit of length, and the provider's
+  error for an image it could not download was read with a pattern whose time grew with the square of a run of dots,
+  commas or spaces in the URL: if the provider repeated a long URL, one turn could take seconds of the server's CPU. The
+  error is now read with no backtracking, in a time linear in the message, and an attachment whose URL is longer than
+  8,192 characters is not sent, with a warning (BUG-303, S3, from 1.0.0).
+- **Novior.MentorAgent:** with `RequireLookupForRecordQuestions` and `CheckAnnouncedActions`, a reply that only stated
+  what a read returned ("2 orders were delivered") could be taken for a reported action, and the check's second
+  request was required again to call a read, with only the reads among its tools. The check's question now names the
+  called tools that only read, and says that the state of the records they read is not an action; after a turn that
+  only read, a verdict that names no tool asks for nothing more. The second request goes on with the turn: it keeps
+  the tool mode it had and every tool. The cost: after reads only, an action invented with no tool to do it gets no
+  second request (BUG-264, S3, from 1.4.0).
+- **Novior.MentorAgent.Scanner:** on a very busy machine the profile of the scan's browser, with the cookies of the
+  scanned page, could stay in the temporary folder until the next scan: the wait for the browser's processes ended
+  while they were still ending and held its files. The scan now waits until each of them has ended, 30 seconds at most,
+  and deletes the profile as soon as none of them holds it. In thirty scans closed with every core busy it stayed after
+  6, against 28 before; under such a load it can still stay until the next scan, which deletes it (BUG-297, S4,
+  from 1.6.0).
+- **Novior.MentorAgent.Abstractions:** a recipe's row step with the page's filter could take the rows a virtualized
+  grid drew again, while the filter's answer was coming, for that answer, and scroll the grid, unfiltered, until it
+  came; it then opened the right row. Those rows are no longer taken for the answer (BUG-298, S4, from 1.5.0).
+- **Novior.MentorAgent.Cli:** the 1.6.0 notes said its public API is checked against 1.5.0. It is not: the .NET SDK
+  turns package validation off for tool packages, and the Cli is a command-line tool with no API to call.
+  Novior.MentorAgent.Scanner is checked as they said.
+- **Novior.MentorAgent:** a call to the model that timed out, at the client's own timeout (HttpClient's 100 seconds
+  by default, or the provider SDK's), ended the turn with nothing shown: no answer and no error, the error not counted
+  and `OnException` not called. The timeout was taken for the user's Stop. Now only Stop, a connection that closes and
+  the assistant's disposal end a turn with no error: the user reads the timeout's message, the error is counted and
+  `OnException` is called. A timeout while the assistant starts shows that it could not start (BUG-305, S3,
+  from 1.0.0).
+
 ## [1.6.0] - 2026-12-11
 
 MentorAgent has a new logo, on the packages and as the widget's default avatar, and nuget.org shows a short page for
@@ -2633,6 +2793,7 @@ repository: THREAT-MODEL.md, PRIVACY.md, a map of the risks of LLM applications,
 - **MentorAgent:** `MentorRemoteAgent.RequiredRoles` is not enforced: any user can reach a remote agent.
 
 [Unreleased]: https://www.nuget.org/packages/Novior.MentorAgent
+[1.7.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.7.0
 [1.6.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.6.0
 [1.5.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.5.0
 [1.4.1]: https://www.nuget.org/packages/Novior.MentorAgent/1.4.1

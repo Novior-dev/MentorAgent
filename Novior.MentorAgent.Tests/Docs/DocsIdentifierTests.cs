@@ -38,7 +38,7 @@ public sealed class DocsIdentifierTests(ITestOutputHelper output)
         // strips a trailing "Async" — the real name has no suffix.
         var failures = new List<string>();
 
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
         {
             var markdown = File.ReadAllText(path);
 
@@ -67,7 +67,7 @@ public sealed class DocsIdentifierTests(ITestOutputHelper output)
     {
         // The naming rule the core README states: PascalCase -> snake_case, trailing "Async"
         // dropped first. A documented tool name ending in _async contradicts it on its face.
-        var offenders = RepoFiles.Readmes
+        var offenders = RepoFiles.Documents
             .SelectMany(kv => SnakeCaseSpans(File.ReadAllText(kv.Value))
                 .Where(m => m.Value.EndsWith("_async", StringComparison.Ordinal))
                 .Select(m => $"{kv.Key}: `{m.Value}`"))
@@ -91,7 +91,7 @@ public sealed class DocsIdentifierTests(ITestOutputHelper output)
 
         defined.Should().NotBeEmpty();
 
-        var documented = RepoFiles.Readmes
+        var documented = RepoFiles.Documents
             .SelectMany(kv => Regex.Matches(File.ReadAllText(kv.Value), @"`(--bm-[\w-]+)`")
                                    .Select(m => (Readme: kv.Key, Var: m.Groups[1].Value)))
             .Distinct()

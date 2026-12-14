@@ -73,7 +73,8 @@ public sealed class MentorMetrics : IMentorMetrics
     /// <summary>
     /// Records one model round-trip's usage against the given model id (roadmap #9 per-model dashboard).
     /// Called by <c>TokenUsageChatClient</c> (chat, reading <c>response.ModelId</c>) and by
-    /// <c>MeteringEmbeddingGenerator</c> (embeddings). Latency/TTFB are optional.
+    /// <c>MeteringEmbeddingGenerator</c> (embeddings). Latency/TTFB are optional. The call names no provider: it counts
+    /// in the row of the one configured model with that id, as <see cref="MentorModelUsage.Provider"/> says.
     /// </summary>
     /// <param name="usageMeasured">
     /// <see langword="false"/> when the call reached the provider but never reported its token
@@ -92,14 +93,27 @@ public sealed class MentorMetrics : IMentorMetrics
         string? modelId, long inputTokens, long outputTokens,
         double? latencyMs = null, double? timeToFirstByteMs = null,
         bool usageMeasured = true)
+        => RecordModelUsage(modelId, provider: null, inputTokens, outputTokens, latencyMs, timeToFirstByteMs, usageMeasured);
+
+    /// <summary>
+    /// <see cref="RecordModelUsage(string?, long, long, double?, double?, bool)"/> with the provider the serving client
+    /// names (story 2183): the call counts in the row of its model id and that provider, by the rule of
+    /// <see cref="KeyOf"/>.
+    /// </summary>
+    internal void RecordModelUsage(
+        string? modelId, string? provider, long inputTokens, long outputTokens,
+        double? latencyMs = null, double? timeToFirstByteMs = null,
+        bool usageMeasured = true)
     {
         // Keep the global chat counters in sync for backward compat / other readers.
         _tokens.Record(inputTokens, outputTokens);
 
         var id = string.IsNullOrWhiteSpace(modelId) ? (ModelId ?? "unknown") : Canonicalise(modelId);
-        var kind = Classify(id);
+        var configured = ConfiguredModels();
+        var key = KeyOf(id, provider, configured);
+        var kind = Classify(key, configured);
         var bucket = ToBucketKey(DateTimeOffset.UtcNow);
-        Record(tally => tally.AddUsage(id, kind, bucket, inputTokens, outputTokens, latencyMs, timeToFirstByteMs, usageMeasured));
+        Record(tally => tally.AddUsage(key, kind, bucket, inputTokens, outputTokens, latencyMs, timeToFirstByteMs, usageMeasured));
     }
 
     /// <summary>
@@ -141,13 +155,74 @@ public sealed class MentorMetrics : IMentorMetrics
     private static readonly Regex DateSuffix =
         new(@"-\d{4}-\d{2}-\d{2}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private MentorModelKind Classify(string id) =>
-        Eq(id, ModelId)          ? MentorModelKind.Cheap
-      : Eq(id, StrongModelId)    ? MentorModelKind.Strong
-      : Eq(id, EmbeddingModelId) ? MentorModelKind.Embedding
-      :                            MentorModelKind.Other;
+    /// <summary>
+    /// The kind of a row: the configured model with its id and its provider, cheap first, then strong and embedding;
+    /// <c>Other</c> for anything else — a configured id that another client serves under another provider among them.
+    /// </summary>
+    private static MentorModelKind Classify(ModelKey key, Configured[] configured)
+    {
+        foreach (var model in configured)
+            if (Eq(key.Id, model.Id) && SameProvider(key.Provider, model.Provider)) return model.Kind;
+        return MentorModelKind.Other;
+    }
+
+    /// <summary>
+    /// The row a call counts in (story 2183): its model id and the provider its client names. A call whose client
+    /// names none counts in the row of the one configured model with that id, and takes its provider; with no such
+    /// model, or two with different providers, in the row of the id alone, as before the provider was recorded. A row
+    /// of a snapshot saved before then is placed by the same rule (<see cref="Seed"/>): without it the first restart
+    /// after an update would show one model twice, the saved totals with no provider and the new ones with it.
+    /// </summary>
+    private static ModelKey KeyOf(string id, string? provider, Configured[] configured)
+    {
+        if (Named(provider) is { } named) return new(id, named);
+
+        string? found = null;
+        var models = 0;
+        foreach (var model in configured)
+        {
+            if (!Eq(id, model.Id)) continue;
+            if (models > 0 && SameProvider(found, model.Provider)) continue; // one model, configured twice
+            found = model.Provider;
+            models++;
+        }
+        return new(id, models == 1 ? found : null);
+    }
+
+    /// <summary>A configured model: its id, the provider its client names, and its kind (story 2183).</summary>
+    private readonly record struct Configured(string? Id, string? Provider, MentorModelKind Kind);
+
+    /// <summary>
+    /// The configured models, cheap first. The id is the one set on this instance, else the client's; the provider is
+    /// the client's, and only for the id the client reports: with an id set some other way — by hand, or from a saved
+    /// snapshot — the client's provider is not that model's.
+    /// </summary>
+    private Configured[] ConfiguredModels()
+    {
+        var cheap = _options.ChatClient?.GetService<ChatClientMetadata>();
+        var strong = _options.StrongChatClient?.GetService<ChatClientMetadata>();
+        var embedding = _options.EmbeddingGenerator?.GetService(typeof(EmbeddingGeneratorMetadata)) as EmbeddingGeneratorMetadata;
+
+        return
+        [
+            Of(ModelId, cheap?.DefaultModelId, cheap?.ProviderName, MentorModelKind.Cheap),
+            Of(StrongModelId, strong?.DefaultModelId, strong?.ProviderName, MentorModelKind.Strong),
+            Of(EmbeddingModelId, embedding?.DefaultModelId, embedding?.ProviderName, MentorModelKind.Embedding),
+        ];
+
+        static Configured Of(string? set, string? clientId, string? provider, MentorModelKind kind)
+        {
+            var id = string.IsNullOrWhiteSpace(set) ? clientId : set;
+            return new(id, id is not null && Eq(id, clientId) ? Named(provider) : null, kind);
+        }
+    }
 
     private static bool Eq(string a, string? b) => b is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static bool SameProvider(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A provider's name, or <see langword="null"/> for none: a blank name says nothing.</summary>
+    private static string? Named(string? provider) => string.IsNullOrWhiteSpace(provider) ? null : provider;
 
     /// <summary>
     /// Registers the configured cheap / strong / embedding model ids as zero-usage buckets so they
@@ -173,14 +248,11 @@ public sealed class MentorMetrics : IMentorMetrics
     /// <summary>The configured models' rows in <paramref name="tally"/>, at zero until they serve traffic.</summary>
     private void EnsureRows(Tally tally)
     {
-        Ensure(ModelId, MentorModelKind.Cheap);
-        Ensure(StrongModelId, MentorModelKind.Strong);
-        Ensure(EmbeddingModelId, MentorModelKind.Embedding);
-
-        void Ensure(string? id, MentorModelKind kind)
+        // Each with the provider its client names (story 2183): the row its calls will count in.
+        foreach (var model in ConfiguredModels())
         {
-            if (string.IsNullOrWhiteSpace(id)) return;
-            tally.Models.GetOrAdd(id, _ => new ModelBucket()).Kind = kind;
+            if (string.IsNullOrWhiteSpace(model.Id)) continue;
+            tally.Models.GetOrAdd(new ModelKey(model.Id, model.Provider), _ => new ModelBucket()).Kind = model.Kind;
         }
     }
 
@@ -210,7 +282,7 @@ public sealed class MentorMetrics : IMentorMetrics
         var pricing = _options.ModelPricing;
 
         var models = new List<MentorModelUsage>(tally.Models.Count);
-        foreach (var (id, b) in tally.Models)
+        foreach (var (row, b) in tally.Models)
         {
             // Prune buckets older than the retention window.
             foreach (var key in b.Series.Keys)
@@ -234,7 +306,8 @@ public sealed class MentorMetrics : IMentorMetrics
             long output = Interlocked.Read(ref b.Output);
 
             decimal? inCost = null, outCost = null;
-            if (pricing is not null && pricing.TryGetValue(id, out var price))
+            // Priced by the id alone: a provider has no price of its own (story 2183).
+            if (pricing is not null && pricing.TryGetValue(row.Id, out var price))
             {
                 inCost  = input  / 1_000_000m * price.InputPer1M;
                 outCost = output / 1_000_000m * price.OutputPer1M;
@@ -245,7 +318,8 @@ public sealed class MentorMetrics : IMentorMetrics
 
             models.Add(new MentorModelUsage
             {
-                ModelId              = id,
+                ModelId              = row.Id,
+                Provider             = row.Provider,
                 Kind                 = b.Kind,
                 InputTokens          = input,
                 OutputTokens         = output,
@@ -313,23 +387,23 @@ public sealed class MentorMetrics : IMentorMetrics
             _all.Actions[a.Action] = a.Count;
 
         _all.Models.Clear();
+        // A row saved before the provider was recorded goes to the configured model's, by the rule of KeyOf (story 2183).
+        var configured = ConfiguredModels();
         foreach (var m in snapshot.Models)
         {
-            var b = new ModelBucket
-            {
-                Kind    = m.Kind,
-                Input   = m.InputTokens,
-                Output  = m.OutputTokens,
-                Requests = m.RequestCount,
-            };
+            // Two saved rows can land on one key, one saved without the provider and one with it: they add up.
+            var b = _all.Models.GetOrAdd(KeyOf(m.ModelId, m.Provider, configured), _ => new ModelBucket());
+            b.Kind      = m.Kind;
+            b.Input    += m.InputTokens;
+            b.Output   += m.OutputTokens;
+            b.Requests += m.RequestCount;
             foreach (var pt in m.Series)
-                b.Series[ToBucketKey(pt.Timestamp)] = new Point
-                {
-                    Input    = pt.InputTokens,
-                    Output   = pt.OutputTokens,
-                    Requests = pt.RequestCount,
-                };
-            _all.Models[m.ModelId] = b;
+            {
+                var point = b.Series.GetOrAdd(ToBucketKey(pt.Timestamp), _ => new Point());
+                point.Input    += pt.InputTokens;
+                point.Output   += pt.OutputTokens;
+                point.Requests += pt.RequestCount;
+            }
         }
 
         if (snapshot.ModelId is { } model)
@@ -357,13 +431,13 @@ public sealed class MentorMetrics : IMentorMetrics
         public long GuardrailBlocks;
         public readonly ConcurrentDictionary<string, long> Actions = new(StringComparer.OrdinalIgnoreCase);
 
-        // Per-model usage buckets, keyed by model id.
-        public readonly ConcurrentDictionary<string, ModelBucket> Models = new(StringComparer.OrdinalIgnoreCase);
+        // Per-model usage buckets, keyed by model id and provider (story 2183).
+        public readonly ConcurrentDictionary<ModelKey, ModelBucket> Models = new(ModelKey.Comparer);
 
-        public void AddUsage(string id, MentorModelKind kind, long bucket, long inputTokens, long outputTokens,
+        public void AddUsage(ModelKey key, MentorModelKind kind, long bucket, long inputTokens, long outputTokens,
             double? latencyMs, double? timeToFirstByteMs, bool usageMeasured)
         {
-            var b = Models.GetOrAdd(id, _ => new ModelBucket());
+            var b = Models.GetOrAdd(key, _ => new ModelBucket());
             b.Kind = kind;
 
             Interlocked.Add(ref b.Input, inputTokens);
@@ -400,6 +474,26 @@ public sealed class MentorMetrics : IMentorMetrics
             Interlocked.Exchange(ref GuardrailBlocks, 0);
             Actions.Clear();
             Models.Clear();
+        }
+    }
+
+    /// <summary>
+    /// A row's key: the model id and the provider its client names, or <see langword="null"/> for none (story 2183).
+    /// Neither is case-sensitive, as the id alone was not.
+    /// </summary>
+    private readonly record struct ModelKey(string Id, string? Provider)
+    {
+        public static readonly IEqualityComparer<ModelKey> Comparer = new KeyComparer();
+
+        private sealed class KeyComparer : IEqualityComparer<ModelKey>
+        {
+            public bool Equals(ModelKey x, ModelKey y)
+                => string.Equals(x.Id, y.Id, StringComparison.OrdinalIgnoreCase) && SameProvider(x.Provider, y.Provider);
+
+            public int GetHashCode(ModelKey key)
+                => HashCode.Combine(
+                    StringComparer.OrdinalIgnoreCase.GetHashCode(key.Id),
+                    key.Provider is null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode(key.Provider));
         }
     }
 

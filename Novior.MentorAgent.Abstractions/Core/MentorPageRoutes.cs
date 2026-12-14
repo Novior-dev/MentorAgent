@@ -19,7 +19,7 @@ internal static class MentorPageRoutes
     /// <summary>The most pages one process lists, those of the host and those its clients send (<c>page.route-limit</c>).</summary>
     internal const int MaxPages = 1000;
 
-    internal sealed record Route(string Template, string Component);
+    internal sealed record Route(string Template, string Component, Type? Type = null);
 
     /// <summary>
     /// The assemblies to read: <paramref name="entry"/>, the assemblies it references that use the components (the
@@ -103,7 +103,7 @@ internal static class MentorPageRoutes
                 var component = type.FullName ?? type.Name;
                 foreach (var attribute in attributes.OrderBy(a => a.Template, StringComparer.Ordinal))
                     if (IsRoute(attribute.Template) && IsComponent(component) && seen.Add(attribute.Template))
-                        routes.Add(new Route(attribute.Template, component));
+                        routes.Add(new Route(attribute.Template, component, type));
             }
         }
         return routes;

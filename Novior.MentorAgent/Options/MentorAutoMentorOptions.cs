@@ -47,4 +47,36 @@ public sealed class MentorAutoMentorOptions
     /// observed elements are kept in memory. Off: nothing is observed (<c>page.observe-off</c>).
     /// </summary>
     public bool ObservePages { get; set; } = true;
+
+    /// <summary>
+    /// Whether the model may also take the user to the pages read from the routes, with <see cref="Enabled"/> on: off by
+    /// default, and then <c>navigate_to</c>, the pages the instructions list and the sections of the application are
+    /// only those with <c>[MentorPage]</c>. On: the host's pages without a parameter in their route, that the user of the
+    /// session may open, outside <see cref="NavigationExclude"/> and within <see cref="NavigationLimit"/>, each named after
+    /// its component, for example "Order list (/orders)" (<c>page.navigate-routes</c>). A WebAssembly client's pages
+    /// stay out: the server does not have their types. A page with <c>[MentorPage]</c> is always offered, with the name
+    /// and the description of the attribute.
+    /// <para>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</para>
+    /// </summary>
+    [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.FalseIsNarrower)]
+    public bool NavigateToRoutes { get; set; }
+
+    /// <summary>
+    /// The prefixes of the routes <see cref="NavigateToRoutes"/> never offers, each with the routes under it
+    /// (<c>/Account</c> covers <c>/Account/Login</c>, not <c>/Accounts</c>). Null, the default, is <c>["/Account"]</c>:
+    /// the pages of ASP.NET Core Identity. A list given replaces the default, so <c>[]</c> in code offers the Identity
+    /// pages too; a configuration section can replace the list, not empty it. Read once, at startup.
+    /// </summary>
+    public string[]? NavigationExclude { get; set; }
+
+    /// <summary>
+    /// The most pages <see cref="NavigateToRoutes"/> adds to those with <c>[MentorPage]</c>: 40 by default. Past it, the
+    /// first in the order of their routes, and a debug message says so once. Zero or less adds none. Read once, at
+    /// startup.
+    /// </summary>
+    public int NavigationLimit { get; set; } = 40;
+
+    /// <summary>What <see cref="NavigationExclude"/> null stands for: the pages of ASP.NET Core Identity.</summary>
+    internal static readonly string[] DefaultNavigationExclude = ["/Account"];
 }

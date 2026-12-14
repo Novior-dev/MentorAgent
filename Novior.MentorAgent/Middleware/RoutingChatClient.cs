@@ -30,6 +30,14 @@ internal sealed class RoutingChatClient : DelegatingChatClient
         "Summarize and synthesize a large amount of information.",
     ];
 
+    /// <summary>
+    /// The key of <c>AdditionalProperties</c> on the response, and on a stream's first update, that carries the provider
+    /// of the client that served, its value <see langword="null"/> when that client names none (story 2183). The token
+    /// counter outside reads it and takes it away: it is not for the application, and the router is the only one that
+    /// knows which client served — asking the router for its metadata answers the cheap client's.
+    /// </summary>
+    internal const string ServedProviderKey = "Novior.MentorAgent.ServedProvider";
+
     private readonly IChatClient _strong;
     private readonly MentorRoutingStrategy _strategy;
     private readonly ILogger _logger;
@@ -184,12 +192,17 @@ internal sealed class RoutingChatClient : DelegatingChatClient
         if (string.IsNullOrWhiteSpace(response.ModelId))
             response.ModelId = DeploymentIdOf(client);
 
+        (response.AdditionalProperties ??= [])[ServedProviderKey] = ProviderOf(client);
         return response;
     }
 
     /// <summary>The deployment this client is pointed at, as the client itself reports it.</summary>
     private static string? DeploymentIdOf(IChatClient client)
         => client.GetService(typeof(ChatClientMetadata)) is ChatClientMetadata m ? m.DefaultModelId : null;
+
+    /// <summary>The provider this client names, for the dashboard's row of model and provider (story 2183).</summary>
+    private static string? ProviderOf(IChatClient client)
+        => client.GetService(typeof(ChatClientMetadata)) is ChatClientMetadata m ? m.ProviderName : null;
 
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null,
@@ -214,6 +227,7 @@ internal sealed class RoutingChatClient : DelegatingChatClient
         // Resolved once: the deployment cannot change mid-stream, and asking per update would call
         // GetService for every token.
         var deployment = DeploymentIdOf(client);
+        var first = true;
 
         await foreach (var update in client.GetStreamingResponseAsync(list, options, cancellationToken))
         {
@@ -221,6 +235,13 @@ internal sealed class RoutingChatClient : DelegatingChatClient
             // only covered the non-streaming path would fix nothing anyone sees (BUG-030).
             if (string.IsNullOrWhiteSpace(update.ModelId))
                 update.ModelId = deployment;
+
+            // The provider on the first update only: the counter takes the first it finds.
+            if (first)
+            {
+                (update.AdditionalProperties ??= [])[ServedProviderKey] = ProviderOf(client);
+                first = false;
+            }
 
             yield return update;
         }

@@ -34,7 +34,11 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
     /// what the widget observed of it that the scan did not read.
     /// </summary>
     internal sealed record Page(string Route, string? Component, PageOrigin Origin, MentorUiManifest.Page? Scan,
-        IReadOnlyList<MentorUiManifest.Element> Observed);
+        IReadOnlyList<MentorUiManifest.Element> Observed)
+    {
+        /// <summary>Story 2036 — the type of the component, for a page of the host's only: the server has no other.</summary>
+        internal Type? ComponentType { get; init; }
+    }
 
     /// <summary>The most messages one connection or circuit sends (<c>page.observe-limit</c>), as the browser's own limit.</summary>
     internal const int MaxObservedReports = 200;
@@ -54,7 +58,7 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
     private bool _warnedObserveLimit;
     private bool _warnedBrowserLimit;
 
-    private sealed record RoutePage(string Route, string Component, PageOrigin Origin);
+    private sealed record RoutePage(string Route, string Component, PageOrigin Origin, Type? Type = null);
 
     private readonly Lock _lock = new();
     private readonly List<RoutePage> _pages = [];
@@ -63,6 +67,14 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
     private bool _read;
     private bool _warnedShape;
     private bool _warnedLimit;
+
+    private readonly HashSet<string> _noted = new(StringComparer.Ordinal);
+
+    /// <summary>Story 2036 — true the first time <paramref name="key"/> is asked in this process: a message written once.</summary>
+    internal bool FirstTime(string key)
+    {
+        lock (_lock) return _noted.Add(key);
+    }
 
     /// <summary>How many times the host's code was read for its pages: once at most.</summary>
     internal int Reads { get; private set; }
@@ -93,7 +105,7 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
             {
                 var scan = scans.GetValueOrDefault(p.Route);
                 if (p.Origin == PageOrigin.Client && scan is null && room-- <= 0) continue;
-                pages.Add(new Page(p.Route, p.Component, p.Origin, scan, ObservedOf(p.Route)));
+                pages.Add(new Page(p.Route, p.Component, p.Origin, scan, ObservedOf(p.Route)) { ComponentType = p.Type });
             }
             foreach (var scan in _manifest)
             {
@@ -300,7 +312,7 @@ internal sealed class MentorPageDirectory(IOptions<MentorOptions> options, ILogg
         var skipped = new List<string>();
         var assemblies = MentorPageRoutes.Assemblies(Assembly.GetEntryAssembly(), auto.PageAssemblies, skipped);
         foreach (var route in MentorPageRoutes.Read(assemblies, skipped))
-            if (!Add(new RoutePage(route.Template, route.Component, PageOrigin.Host))) break;
+            if (!Add(new RoutePage(route.Template, route.Component, PageOrigin.Host, route.Type))) break;
 
         if (skipped.Count > 0)
             logger?.LogWarning(

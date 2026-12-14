@@ -3,11 +3,14 @@
 // (React, Angular, any page that is not Blazor): the recipes the hub asks for run in this page, and the answer goes back
 // over HTTP, done or the step that could not be done and why, never a value of the page (recipe.front-end). The routes
 // of the front end go to the hub too, from the configuration or, without one, from the links of the page
-// (page.front-end-routes). The page itself is said by the application, with path() in its page context.
+// (page.front-end-routes). The page itself is said by the application, with path() in its page context. Story 1837 — when
+// the application observes its pages (page.observe), this page is observed as a Blazor widget's: the same observer and
+// reader, served beside this script and loaded only then, sending to the hub (ReportObservedPage).
 
 const ROUTES_MAX = 1000; // as the server lists at most (page.route-limit)
 const ROUTE_MAX = 256;   // the longest route the server takes (page.route-shape)
 const ROUTE_DEPTH = 32;  // children under children, at most: a router's configuration is never deeper
+const OBSERVED_QUEUE_MAX = 200; // the observed pages kept while the hub is not ready, as many as a page's life sends
 
 /** The path of the page shown, for the page context's "path": without its query or fragment, which can carry what the user typed. */
 export function path() {
@@ -61,15 +64,19 @@ export function attach(connection, options) {
     }
   };
 
+  const observed = observation(connection);
   const report = async () => {
     if (connection.state !== 'Connected') return false;
     try {
       await connection.invoke('ReportPages', routes(o.routes));
-      return true;
     } catch {
       return false;
     }
+    observed.reported();
+    return true;
   };
+  if (typeof connection.onreconnecting === 'function') connection.onreconnecting(() => observed.lost());
+  if (typeof connection.onclose === 'function') connection.onclose(() => observed.lost());
   if (typeof connection.onreconnected === 'function') connection.onreconnected(() => { report(); readStatus(); });
   report();
   readStatus();
@@ -87,6 +94,111 @@ export function attach(connection, options) {
       connection.off('RecipeRequested', onRecipe);
       connection.off('AssistantStatus', setStatus);
       listeners.clear();
+      observed.stop();
+    },
+  };
+}
+
+/**
+ * Story 1837 — the observation of the pages (page.observe) of story 1640 in this page: the observer of the Blazor widget,
+ * served beside this script, which sends to the hub (ReportObservedPage) in place of .NET. It starts once a connection
+ * knows the pages (ReportPages) and the application said it observes them (GetPageObservation); until then the observer
+ * is not even loaded. While the connection is not ready its messages wait here, at most OBSERVED_QUEUE_MAX, the oldest
+ * dropped first, and leave in order when it is; a refusal stops the observation, as the server's answer does. The
+ * observer is one per page: a second attach takes it over.
+ */
+function observation(connection) {
+  const queue = [];
+  let ready = false, refused = false, dropped = false, asking = false, started = false, stopped = false, observer = null;
+  let chain = Promise.resolve();
+  const serial = task => (chain = chain.then(task, task));
+  const isReady = () => ready && !stopped && connection.state === 'Connected';
+
+  const send = async (path, elements, limit) => {
+    try {
+      return (await connection.invoke('ReportObservedPage', path, elements, limit)) === true;
+    } catch {
+      console.debug('[MentorAgent] page.observe: the server did not take the observed page; the observation stops.');
+      return false;
+    }
+  };
+
+  // The messages that waited, in order, while the connection stays ready; a refusal drops the rest.
+  const flush = () => serial(async () => {
+    while (queue.length > 0 && isReady()) {
+      const [path, elements, limit] = queue.shift();
+      if (!await send(path, elements, limit)) {
+        queue.length = 0;
+        refused = true;
+        return;
+      }
+    }
+  });
+
+  // What the observer calls in place of .NET's OnPageObserved: the same arguments, the same answer, whether to go on.
+  const target = {
+    invokeMethodAsync: async (_, path, elements, limit) => {
+      if (refused) {
+        refused = false;
+        return false;
+      }
+      if (!isReady() || queue.length > 0) {
+        queue.push([path, elements, limit]);
+        if (queue.length > OBSERVED_QUEUE_MAX) {
+          queue.shift();
+          if (!dropped) {
+            dropped = true;
+            console.debug('[MentorAgent] page.observe: more than ' + OBSERVED_QUEUE_MAX
+              + ' observed pages waited for the hub; the oldest are dropped.');
+          }
+        }
+        if (isReady()) flush();
+        return true;
+      }
+      return serial(() => send(path, elements, limit));
+    },
+  };
+
+  const start = async () => {
+    if (started || asking || stopped) return;
+    asking = true;
+    try {
+      let on = false;
+      try {
+        on = (await connection.invoke('GetPageObservation')) === true;
+      } catch {
+        // A server older than GetPageObservation: nothing is observed.
+      }
+      if (!on || stopped) return;
+      const module = await import(new URL('MentorPageObserver.js' + new URL(import.meta.url).search, import.meta.url));
+      if (stopped) return;
+      started = true;
+      observer = module;
+      observer.start(target);
+    } catch {
+      console.debug('[MentorAgent] page.observe: the observer could not be loaded; nothing is observed.');
+    } finally {
+      asking = false;
+    }
+  };
+
+  return {
+    /** The connection knows the pages: the messages that waited leave, and the observation starts if it is on. */
+    reported() {
+      if (stopped) return;
+      ready = true;
+      start();
+      flush();
+    },
+    /** The connection is not ready: the messages wait until it reports the pages again. */
+    lost() {
+      ready = false;
+    },
+    /** detach(): nothing more is observed or sent. */
+    stop() {
+      stopped = true;
+      queue.length = 0;
+      if (observer) observer.stop();
     },
   };
 }

@@ -49,7 +49,9 @@ internal sealed record PageDiscoveryInfo(
     string Name,
     string? Description,
     bool HasUIActions,
-    int ReadyTimeout
+    int ReadyTimeout,
+    // Story 2036 — a page read from the routes (AutoMentor.NavigateToRoutes), not declared with [MentorPage].
+    bool FromRoute = false
 );
 
 internal sealed record MethodDiscoveryInfo(

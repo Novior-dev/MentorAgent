@@ -457,10 +457,13 @@ public sealed class A2AChatClientTests
         };
         fake.StreamEvents.Add(Working("t10"));
         using var stop = new CancellationTokenSource();
+        // A wait that runs out takes all of CancelTimeout: 10 seconds, so that a busy machine cannot pass for it.
+        var client = Client(fake);
+        client.CancelTimeout = TimeSpan.FromSeconds(10);
 
         var read = Task.Run(async () =>
         {
-            await foreach (var _ in Client(fake).GetStreamingResponseAsync(UserSays("refund order 10"), cancellationToken: stop.Token)) { }
+            await foreach (var _ in client.GetStreamingResponseAsync(UserSays("refund order 10"), cancellationToken: stop.Token)) { }
         });
         await Until(() => fake.Streams == 1);
         stop.Cancel();
@@ -469,7 +472,7 @@ public sealed class A2AChatClientTests
 
         await FluentActions.Awaiting(() => read).Should().ThrowAsync<OperationCanceledException>();
         fake.Cancelled.Should().Equal(["t10"], "the event that came after the Stop named the task to cancel");
-        clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1),
+        clock.Elapsed.Should().BeLessThan(client.CancelTimeout / 2,
             "the stream ends with the event that names the task, not when the wait for it runs out");
     }
 

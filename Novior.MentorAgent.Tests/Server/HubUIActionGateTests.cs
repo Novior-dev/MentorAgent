@@ -6,7 +6,9 @@ using Novior.MentorAgent.Tests.Fakes;
 using Novior.MentorAgent.Tests.Harness;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Novior.MentorAgent.Server.Hubs;
 using Xunit;
 
 namespace Novior.MentorAgent.Tests.Server;
@@ -205,5 +207,186 @@ public sealed class HubUIActionGateTests
             client.Navigated.Should().BeEmpty("the client says it shows /orders already");
             app.Chat.Calls[1].ToolNames.Should().Contain("select_order");
         }
+    }
+
+    // -- Story 1863: a client that answers its UI actions sends their outcome ----------------------------------------
+
+    /// <summary>
+    /// A client that answers (<see cref="PageContextSnapshot.AnswersUIActions"/>): to each <c>UIActionRun</c> it posts
+    /// <paramref name="answer"/>'s query (<c>ok=true</c>, <c>ok=false&amp;error=…</c>), stops the turn when that is
+    /// <c>"cancel"</c>, and does nothing when it is null.
+    /// </summary>
+    private static async Task<(Client Client, HubConnection Hub, List<string> Runs)> AnswerAsync(
+        ServerAppFactory app, string? answer, TimeSpan? wait = null, List<Task<int>>? posts = null, bool asJson = false)
+    {
+        var hub = app.CreateHubConnection();
+        var client = new Client();
+        client.Attach(hub);
+        var runs = new List<string>();
+        hub.On<string, string, string?>("UIActionRun", (runId, name, parameter) =>
+        {
+            lock (runs) runs.Add($"{name}({parameter})");
+            if (answer is null) return;
+            var query = answer == "cancel"
+                ? $"/mentor/cancel?connectionId={hub.ConnectionId}"
+                : $"/mentor/ui-action-result?connectionId={hub.ConnectionId}&runId={runId}&{answer}";
+            var post = PostTwiceAsync(app, query, again: posts is not null);
+            if (posts is not null) lock (posts) posts.Add(post);
+        });
+        await hub.StartAsync();
+        if (wait is { } w)
+            app.Services.GetRequiredService<MentorHubScopes>().GetOrCreate(hub.ConnectionId!)
+                .GetRequiredService<HubUIActionRunner>().Answer = w;
+
+        // asJson: the page context as a client that is not .NET writes it, with the JSON names of the README.
+        object context = asJson
+            ? new Dictionary<string, object?>
+            {
+                ["pageName"] = "Orders",
+                ["contextData"] = new Dictionary<string, object?>(),
+                ["uiActions"] = new[] { new Dictionary<string, object?> { ["name"] = "select_order", ["description"] = "Selects an order in the grid" } },
+                ["answersUIActions"] = true,
+            }
+            : new PageContextSnapshot
+            {
+                PageName = "Orders",
+                UIActions = [new UIActionInfo { Name = "select_order", Description = "Selects an order in the grid" }],
+                AnswersUIActions = true,
+            };
+        await hub.InvokeAsync("UpdatePageContext", context);
+        await hub.InvokeAsync("SendMessage", "seleziona l'ordine 1002", null);
+        await client.WaitAsync();
+        return (client, hub, runs);
+    }
+
+    /// <summary>Posts the answer, and once more when <paramref name="again"/>: the status of the last post.</summary>
+    private static async Task<int> PostTwiceAsync(ServerAppFactory app, string query, bool again)
+    {
+        var status = (int)(await app.Client.PostAsync(query, null)).StatusCode;
+        return again ? (int)(await app.Client.PostAsync(query, null)).StatusCode * 1000 + status : status;
+    }
+
+    [Fact]
+    [Trait("Rule", "page.gated")]
+    public async Task A_UI_action_the_browser_ran_is_executed_once_the_client_says_so_and_its_run_is_answered_once()
+    {
+        var observer = new RecordingActionObserver();
+        await using var app = await ServerAppFactory.CreateAsync(configureServices: s => s.AddMentorActionObserver(observer));
+        app.Chat.CallTool("select_order", new { parameter = 1002 }).Say("Selected.");
+
+        var posts = new List<Task<int>>();
+        var (client, hub, runs) = await AnswerAsync(app, "ok=true", posts: posts);
+        await using var _ = hub;
+        await app.Services.GetRequiredService<MentorActionDecisions>().FlushAsync();
+
+        runs.Should().Equal(["select_order(1002)"]);
+        client.Requested.Should().BeEmpty("a client that answers gets UIActionRun, not UIActionRequested");
+        observer.Steps("select_order").Should().Equal(["Allowed/allowed", "Executed/completed"]);
+        (await Task.WhenAll(posts)).Should().Equal([404_200], "the first answer is taken, the same one again finds no run");
+    }
+
+    [Fact]
+    [Trait("Rule", "page.gated")]
+    public async Task A_client_that_is_not_dotnet_sets_answersUIActions_in_its_JSON_and_answers_its_UI_actions()
+    {
+        // The protocol of the README for a JavaScript client: the JSON name, not the .NET property.
+        var observer = new RecordingActionObserver();
+        await using var app = await ServerAppFactory.CreateAsync(configureServices: s => s.AddMentorActionObserver(observer));
+        app.Chat.CallTool("select_order", new { parameter = 1002 }).Say("Selected.");
+
+        var (client, hub, runs) = await AnswerAsync(app, "ok=true", asJson: true);
+        await using var _ = hub;
+        await app.Services.GetRequiredService<MentorActionDecisions>().FlushAsync();
+
+        runs.Should().Equal(["select_order(1002)"]);
+        client.Requested.Should().BeEmpty("answersUIActions in the JSON is enough to get UIActionRun");
+        observer.Steps("select_order").Should().Equal(["Allowed/allowed", "Executed/completed"]);
+    }
+
+    [Fact]
+    [Trait("Rule", "page.gated")]
+    public async Task A_UI_action_that_threw_in_the_browser_failed_with_the_type_the_client_sent_and_never_its_message()
+    {
+        // Up to 1.6.0 the hub sent the action and the gate read it executed: the observers saw an action done that the
+        // browser had failed, and the model told the user it was done.
+        var observer = new RecordingActionObserver();
+        await using var app = await ServerAppFactory.CreateAsync(configureServices: s => s.AddMentorActionObserver(observer));
+        app.Chat.CallTool("select_order", new { parameter = 1002 }).Say("I could not.");
+
+        var (_, hub, _) = await AnswerAsync(app, "ok=false&error=System.InvalidOperationException");
+        await using var _hub = hub;
+        await app.Services.GetRequiredService<MentorActionDecisions>().FlushAsync();
+
+        observer.Steps("select_order").Should().Equal(["Allowed/allowed", "Failed/exception"]);
+        observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).ExceptionType
+            .Should().Be("System.InvalidOperationException");
+        app.Chat.Calls[1].Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single().Result?.ToString()
+            .Should().Contain("failed in the browser",
+            "the model reads that the action failed, not that it was done");
+    }
+
+    [Fact]
+    [Trait("Rule", "page.gated")]
+    public async Task A_UI_action_the_browser_never_answers_fails_with_a_timeout_and_the_turn_goes_on()
+    {
+        var observer = new RecordingActionObserver();
+        await using var app = await ServerAppFactory.CreateAsync(configureServices: s => s.AddMentorActionObserver(observer));
+        app.Chat.CallTool("select_order", new { parameter = 1002 }).Say("No answer.");
+
+        var (_, hub, runs) = await AnswerAsync(app, answer: null, wait: TimeSpan.FromSeconds(1));
+        await using var _ = hub;
+        await app.Services.GetRequiredService<MentorActionDecisions>().FlushAsync();
+
+        runs.Should().ContainSingle();
+        observer.Steps("select_order").Should().Equal(["Allowed/allowed", "Failed/exception"],
+            "a timeout is a failure with a reason code, never an outcome of its own");
+        observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Failed).ExceptionType.Should().Be(typeof(TimeoutException).FullName);
+        app.Services.GetRequiredService<MentorHubScopes>().GetOrCreate(hub.ConnectionId!)
+            .GetRequiredService<HubUIActionRunner>().Waiting.Should().BeEmpty();
+    }
+
+    [Fact]
+    [Trait("Rule", "page.gated")]
+    public async Task Stop_while_the_browser_has_not_answered_stops_the_UI_action()
+    {
+        var observer = new RecordingActionObserver();
+        await using var app = await ServerAppFactory.CreateAsync(configureServices: s => s.AddMentorActionObserver(observer));
+        app.Chat.CallTool("select_order", new { parameter = 1002 }).Say("Stopped.");
+
+        var (_, hub, _) = await AnswerAsync(app, "cancel");
+        await using var _hub = hub;
+        await app.Services.GetRequiredService<MentorActionDecisions>().FlushAsync();
+
+        observer.Steps("select_order").Should().Equal(["Allowed/allowed", "Stopped/stop"],
+            "the wait ends with the turn, before the 30 seconds, and the action is the user's stop");
+    }
+
+    [Fact]
+    [Trait("Rule", "page.gated")]
+    public async Task A_UI_actions_answer_comes_from_its_connections_owner_and_carries_a_type_and_nothing_else()
+    {
+        await using var app = await ServerAppFactory.CreateAsync();
+        await using var anna = app.CreateHubConnectionAs("anna");
+        await anna.StartAsync();
+        await anna.InvokeAsync("UpdatePageContext", new PageContextSnapshot());   // the scope is there once a call went through
+        var id = anna.ConnectionId!;
+
+        async Task<int> Post(string query, string user)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"/mentor/ui-action-result?{query}");
+            request.Headers.Add(ServerAppFactory.AsUserHeader, user);
+            return (int)(await app.Client.SendAsync(request)).StatusCode;
+        }
+
+        var run = Guid.NewGuid();
+        (await Post($"connectionId={id}&runId={run}&ok=true", "anna")).Should().Be(404, "no run of hers waits");
+        (await Post($"connectionId={id}&runId={run}&ok=true", "bruno")).Should().Be(403, "not his connection");
+        (await Post($"connectionId={id}&runId={run}&ok=true", "-")).Should().Be(401);
+        (await Post($"connectionId=gone&runId={run}&ok=true", "anna")).Should().Be(404);
+        (await Post($"connectionId={id}&runId={run}&ok=false", "anna")).Should().Be(400, "a failure says its type");
+        (await Post($"connectionId={id}&runId={run}&ok=false&error=Anna%20Rossi%2C%20Via%20Roma%201", "anna")).Should().Be(400,
+            "the type reaches the observers: an identifier, never a text of the page");
+        (await Post($"connectionId={id}&runId={run}&ok=false&error={new string('A', 129)}", "anna")).Should().Be(400);
+        (await Post($"connectionId={id}&runId={run}&ok=true&error=System.Exception", "anna")).Should().Be(400);
     }
 }

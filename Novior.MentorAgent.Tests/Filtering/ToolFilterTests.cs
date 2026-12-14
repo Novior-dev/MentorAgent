@@ -463,6 +463,64 @@ public sealed class ToolFilterTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Rule", "mcp.governed")]
+    public async Task The_roles_the_governor_gives_an_mcp_tool_decide_whether_it_joins_the_zero_match_fallback()
+    {
+        // Story 2215 — as for an action, the roles that keep an MCP tool off a turn that matched nothing are those the
+        // session gives it. The governor takes docs_peek's away, so it may join, and requires one for docs_read, so it may
+        // not, though the user holds it. Each of the two scores above the actions that are sent.
+        const string query = "Quanto costa il Dell XPS 15?";
+        var factory = new Novior.MentorAgent.Tests.Fakes.FakeMcpSessionFactory();
+        factory.Servers["docs"] = (
+            [Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "ok", "docs_read", "Reads a document"),
+             Microsoft.Extensions.AI.AIFunctionFactory.Create(() => "ok", "docs_peek", "Peeks at a document")],
+            ["docs_read", "docs_peek"]);
+        var governor = new Novior.MentorAgent.Tests.Fakes.TestActionGovernor
+        {
+            Roles = r => r.ToolName switch
+            {
+                "docs_peek" => [],
+                "docs_read" => ["Manager"],
+                _           => null,
+            },
+        };
+        await using var host = MentorHostFixture.Create(o =>
+        {
+            o.EnableToolFiltering = true;
+            o.ToolFilterMinScore = 0.35f;
+            o.McpServers = [new Novior.MentorAgent.Models.MentorMcpServer
+            {
+                Name = "docs",
+                ServerUrl = "http://127.0.0.1:59999/mcp",
+                Tools = new Dictionary<string, Novior.MentorAgent.Models.MentorMcpToolRules>
+                {
+                    ["docs_peek"] = new() { RequiredRoles = ["Manager"] },
+                },
+            }];
+        }, s =>
+        {
+            s.AddSingleton<Novior.MentorAgent.Core.Mcp.IMcpSessionFactory>(factory);
+            s.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorActionGovernor>(governor);
+        }, withEmbeddings: true);
+        host.Auth.SignIn("ada", "Manager");
+        SeedOnlyRelevant(host, query);
+        host.Embeddings!
+            .AtSimilarity("docs_read: Reads a document", Relevant, 0.30f)
+            .AtSimilarity("docs_peek: Peeks at a document", Relevant, 0.28f)
+            .AtSimilarity("count_open_orders: Counts open orders", Relevant, 0.20f)
+            .AtSimilarity("get_active_orders: Returns the list of active orders", Relevant, 0.18f);
+        host.Chat!.SayRepeatedly("ok", times: 2);
+
+        await host.RunTurnAsync(query);
+
+        host.FirstToolsSent.Should().Contain(["docs_peek", "count_open_orders", "get_active_orders"],
+            "the governor took docs_peek's roles away");
+        host.FirstToolsSent.Should().NotContain("docs_read", "the governor requires a role for it");
+        governor.RolesSeen.Should().Contain(r => r.ToolName == "docs_peek"
+            && r.Provenance == MentorActionProvenance.McpServer && r.ProvenanceName == "docs");
+    }
+
+    [Fact]
     public async Task By_default_the_threshold_alone_decides()
     {
         // BUG-099's decision (23 Sep 2026): the floor is opt-in. With 3 as the default, a lone RIGHT

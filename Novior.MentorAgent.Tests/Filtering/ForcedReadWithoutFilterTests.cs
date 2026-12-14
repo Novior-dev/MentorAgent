@@ -422,6 +422,100 @@ public sealed class ForcedReadWithoutFilterTests
 
     private static AIFunction Tool(string name) => AIFunctionFactory.Create(() => "ok", name);
 
+    // ── The announced-action check's second request (BUG-264) ───────────────────
+
+    /// <summary>
+    /// One classifier for both questions, as on a host with a <c>ClassifierChatClient</c>: the record question (LOOKUP),
+    /// then the reply after the read (CLAIMED, with an action the turn did not call: after reads only, a verdict that names
+    /// no tool asks for nothing more, Bug 1968). The third answer is there for a client that asks again
+    /// on the second request: the fake repeats its last answer, and the record question would be forced once more.
+    /// </summary>
+    private static FakeChatClient LookupThenClaimed() => new FakeChatClient().Say("LOOKUP").Say("CLAIMED cancel_order").Say("LOOKUP");
+
+    [Fact]
+    public async Task The_second_request_after_a_forced_read_is_not_forced_again_and_keeps_every_tool()
+    {
+        // BUG-264 — on the 1.5.0 candidate, over A2A: "Quanti ordini sono stati consegnati?" was forced onto the reads, the
+        // reply after the read was taken for a reported action, and the check's second request — ending on that reply,
+        // not on a tool result — was classified again, and forced again onto the reads and the ways out: the model could
+        // not call the action its reply reported, and the README promises that request the tool mode it had.
+        var classifier = LookupThenClaimed();
+        await using var host = Host(o =>
+        {
+            o.CheckAnnouncedActions = true;
+            o.ClassifierChatClient = classifier;
+        });
+        host.Chat!.CallTool("count_open_orders").Say("Sono 3 gli ordini aperti.").Say("Non è stato fatto niente altro.");
+
+        (await host.RunTurnAsync(Question)).Should().BeNull(host.Logs.WarningText);
+
+        var calls = CoordinatorCalls(host);
+        calls.Should().HaveCount(3, "the forced read, the reply after it, and the check's second request");
+        calls[0].ToolMode.Should().Be(ChatToolMode.RequireAny);
+        host.Logs.Records.Should().Contain(r => r.Message.Contains("Announced-action check: CLAIMED cancel_order after 1 call(s)"));
+        calls[2].ToolMode.Should().NotBe(ChatToolMode.RequireAny, "the second request keeps the tool mode it had");
+        calls[2].ToolNames.Should().Equal(calls[1].ToolNames, "the tools of the turn's follow-ups");
+        calls[2].ToolNames.Should().Contain("cancel_order", "an action that is not a read can be called");
+        calls[2].AdditionalPropertyKeys.Should().NotContain(Novior.MentorAgent.Middleware.ToolFilterChatClient.ForcedCallKey);
+        classifier.CallCount.Should().Be(2, "the record question once, the reply once: the second request is not decided again");
+    }
+
+    [Fact]
+    public async Task On_Anthropic_the_second_request_after_a_read_asked_for_in_words_is_not_asked_again()
+    {
+        // Bug 1968 — the branch of 749: the first call is asked for in the instructions, not required. The check's second
+        // request goes on with the turn there too: no read asked for again, the tool mode it had, every tool.
+        var classifier = LookupThenClaimed();
+        await using var host = Host(o =>
+        {
+            o.CheckAnnouncedActions = true;
+            o.ClassifierChatClient = classifier;
+        });
+        host.Chat!.ProviderName = "anthropic";
+        host.Chat.CallTool("count_open_orders").Say("Sono 3 gli ordini aperti.").Say("Non è stato fatto niente altro.");
+
+        (await host.RunTurnAsync(Question)).Should().BeNull(host.Logs.WarningText);
+
+        var calls = CoordinatorCalls(host);
+        calls.Should().HaveCount(3, "the read asked for, the reply after it, and the check's second request");
+        (calls[0].Instructions ?? "").Should().Contain("Your first step now is a call to one of these tools, before any text:");
+        calls[2].ToolMode.Should().NotBe(ChatToolMode.RequireAny);
+        (calls[2].Instructions ?? "").Should().NotContain("Your first step now is a call", "the read is not asked for again");
+        calls[2].ToolNames.Should().Equal(calls[1].ToolNames, "the tools of the turn's follow-ups");
+        calls[2].ToolNames.Should().Contain("cancel_order");
+        classifier.CallCount.Should().Be(2, "the record question once, the reply once: the second request is not decided again");
+    }
+
+    [Fact]
+    public async Task With_semantic_filtering_the_second_request_after_a_forced_read_replays_the_turns_selection()
+    {
+        // The tool named must be one of the turn's: the filter selected the reads and the core tools.
+        var classifier = new FakeChatClient().Say("LOOKUP").Say("CLAIMED navigate_to").Say("LOOKUP");
+        await using var host = Host(o =>
+        {
+            o.EnableToolFiltering = true;
+            o.CheckAnnouncedActions = true;
+            o.ClassifierChatClient = classifier;
+        }, withEmbeddings: true);
+        var emb = host.Embeddings!;
+        emb.OnAxis(Question, 0);
+        foreach (var t in ForcedReadAndCarryToolTexts) emb.OnAxis(t, 1);
+        emb.AtSimilarity("count_open_orders: Counts open orders", 0, 0.68f);
+        host.Chat!.CallTool("count_open_orders").Say("Sono 3 gli ordini aperti.").Say("Non è stato fatto niente altro.");
+
+        (await host.RunTurnAsync(Question)).Should().BeNull(host.Logs.WarningText);
+
+        var calls = CoordinatorCalls(host);
+        calls.Should().HaveCount(3);
+        calls[0].ToolMode.Should().Be(ChatToolMode.RequireAny);
+        calls[0].ToolNames.Should().NotContain("navigate_to", "the forced read offers the reads and the ways out only");
+        calls[2].ToolMode.Should().NotBe(ChatToolMode.RequireAny, "the second request keeps the tool mode it had");
+        calls[2].ToolNames.Should().Equal(calls[1].ToolNames, "the turn's selection, replayed as on any follow-up");
+        calls[2].ToolNames.Should().Contain("navigate_to", "the core tools are back, as after the read");
+        classifier.CallCount.Should().Be(2, "the second request is not ranked or classified again");
+        host.Logs.Records.Count(r => r.Message.Contains("asks for a record value")).Should().Be(1);
+    }
+
     // ── At startup ──────────────────────────────────────────────────────────────
 
     [Fact]

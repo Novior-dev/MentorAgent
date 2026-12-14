@@ -30,10 +30,14 @@ namespace Novior.MentorAgent.Core;
 /// </summary>
 public static class ProviderErrorClassifier
 {
-    /// <summary>The URL out of "Unable to download image from &lt;url&gt;". The user supplied it.</summary>
-    private static readonly Regex ImageUrl = new(
+    /// <summary>
+    /// The URL out of "Unable to download image from &lt;url&gt;". The user supplied it. BUG-303: with no backtracking, the
+    /// time is linear in the message; the backtracking engine took a time quadratic in a run of dots, commas or spaces
+    /// in the URL.
+    /// </summary>
+    internal static readonly Regex ImageUrl = new(
         @"[Uu]nable to (?:download|fetch|retrieve) image from\s+(?<url>\S+?)[.,\s]*$",
-        RegexOptions.Compiled | RegexOptions.Multiline);
+        RegexOptions.Multiline | RegexOptions.NonBacktracking);
 
     /// <summary>
     /// A user-facing sentence for <paramref name="ex"/>, in the localizer's language.
@@ -99,7 +103,11 @@ public static class ProviderErrorClassifier
         if (Contains(message, "image is too large", "unsupported image", "invalid image format"))
             return localizer.Get("error.imageRejected");
 
-        if (Contains(message, "timed out", "timeout", "operation was canceled by the server"))
+        // A cancellation that gets this far is not the user's: Stop ends the turn with no error to describe. It is a
+        // timeout whatever its message says, "A task was canceled." included; HttpClient's is a TaskCanceledException
+        // with a TimeoutException inside (BUG-305).
+        if (ex is OperationCanceledException or TimeoutException || ex?.InnerException is TimeoutException
+            || Contains(message, "timed out", "timeout", "operation was canceled by the server"))
             return localizer.Get("error.timeout");
 
         // ── Everything else, operator problems included, is deliberately indistinguishable ─────

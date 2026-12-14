@@ -162,6 +162,9 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     /// <summary>The tools of approval requests a stopped turn left open, declared on the next turn's first request.</summary>
     private IReadOnlyCollection<string>? _leftOpenCalls;
 
+    /// <summary>Set by <see cref="ContinueTurn"/>; consumed by the next request.</summary>
+    private bool _continuesTurn;
+
     /// <summary>
     /// Per-request instructions telling the model that the hosted capabilities its system prompt
     /// advertises are not available on this turn. Replayed for the whole turn alongside
@@ -301,14 +304,25 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
         _leftOpenCalls = leftOpenCalls is { Count: > 0 } ? leftOpenCalls : null;
     }
 
+    /// <summary>
+    /// Tells the filter that the next request goes on with the turn in progress, though it does not end on a tool
+    /// result: the second request of the announced-action check, which ends on the assistant's reply or, with the
+    /// history kept by the service, on the user's message again (BUG-238). Nothing is ranked or decided again
+    /// (BUG-264): the turn's selection is replayed, never forced, as on any follow-up of the turn, so that request
+    /// keeps the tool mode it had and the actions the message selected, not only the reads a forced first call had.
+    /// </summary>
+    internal void ContinueTurn() => _continuesTurn = true;
+
     private async Task<ChatOptions?> FilterAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options, CancellationToken ct)
     {
         // Consumed first, so no early return below leaves it set for a request that does continue the turn.
-        var startsTurn = _userTurnStarting;
-        var leftOpen   = _leftOpenCalls;
+        var startsTurn    = _userTurnStarting;
+        var leftOpen      = _leftOpenCalls;
+        var continuesTurn = !startsTurn && _continuesTurn;
         _userTurnStarting = false;
         _leftOpenCalls    = null;
+        _continuesTurn    = false;
 
         var tools = options?.Tools;
         if (tools is null || tools.Count == 0)
@@ -348,12 +362,14 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
         // Nothing to trim: no application action and no hosted tool. A page request can still be required to
         // navigate — an application whose actions all live in specialists or teams has pages too.
         if (candidates.Count == 0 && hosted.Count == 0)
-            return await PageRequestAlone(list, options!, alwaysKeep, startsTurn, leftOpen, ct) ?? options;
+            return await PageRequestAlone(list, options!, alwaysKeep, startsTurn, continuesTurn, leftOpen, ct) ?? options;
 
         // Mid-turn: the model is being handed the result of a tool it already called. Re-filtering
         // here would drop that very tool — the follow-up carries no user message to match against —
-        // and the provider would then reject the result. Replay the turn's selection instead.
-        if (!startsTurn && TurnContinuation.IsToolResult(list) && _turnToolNames is { } turnNames)
+        // and the provider would then reject the result. Replay the turn's selection instead. The
+        // announced-action check's second request too (BUG-264): decided again on the same message, it
+        // was forced again, onto the reads alone, and the model could not call the action it reported.
+        if (!startsTurn && (continuesTurn || TurnContinuation.IsToolResult(list)) && _turnToolNames is { } turnNames)
         {
             var replayed = new List<AITool>(alwaysKeep.Count + turnNames.Count);
             replayed.AddRange(alwaysKeep);
@@ -368,6 +384,9 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
             // follow-up requests, and that is where it would otherwise invent the missing result.
             return CloneWithTools(options!, replayed, _turnHostedNotice);
         }
+
+        // A second request with no selection to replay: every tool, as the request came.
+        if (continuesTurn) return options;
 
         var message = list.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
         ForcedActions = null;   // a new message: whatever a previous one required is over
@@ -716,15 +735,15 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     /// <summary>
     /// A request with nothing to trim — no application action, no hosted tool — on an application with pages:
     /// a page request is still required to navigate (<see cref="Options.MentorOptions.RequireActionForChangeRequests"/>).
-    /// Null when it is not one, or cannot be: no classifier or no page, a follow-up of the turn, an empty message,
-    /// or a turn that answers what a stopped turn left open.
+    /// Null when it is not one, or cannot be: no classifier or no page, a follow-up of the turn (the announced-action
+    /// check's second request included, BUG-264), an empty message, or a turn that answers what a stopped turn left open.
     /// </summary>
     private async Task<ChatOptions?> PageRequestAlone(
         IReadOnlyList<ChatMessage> list, ChatOptions options, List<AITool> alwaysKeep,
-        bool startsTurn, IReadOnlyCollection<string>? leftOpen, CancellationToken ct)
+        bool startsTurn, bool continuesTurn, IReadOnlyCollection<string>? leftOpen, CancellationToken ct)
     {
         if (_classify is null || _navigationTool is null || leftOpen is not null) return null;
-        if (!startsTurn && TurnContinuation.IsToolResult(list)) return null;
+        if (!startsTurn && (continuesTurn || TurnContinuation.IsToolResult(list))) return null;
 
         var navigation = alwaysKeep.FirstOrDefault(t => string.Equals(t.Name, _navigationTool, StringComparison.OrdinalIgnoreCase));
         var message = list.LastOrDefault(m => m.Role == ChatRole.User)?.Text;

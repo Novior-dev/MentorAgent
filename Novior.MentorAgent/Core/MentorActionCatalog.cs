@@ -92,15 +92,7 @@ internal sealed class MentorActionCatalog(
     /// </summary>
     public IReadOnlyList<MentorMcpToolInfo> GetMcpTools()
     {
-        if (services.GetService<Mcp.McpToolInventory>() is not { } inventory || _options.McpServers is not { Length: > 0 } servers)
-            return [];
-
-        var listed = servers
-            .Where(s => s is not null)
-            .Select(s => s.Name)
-            .Distinct(StringComparer.Ordinal)
-            .SelectMany(server => inventory.Of(server).Select(tool => (Server: server, Tool: tool)))
-            .ToList();
+        var listed = ListedMcpTools();
         var confirmed = listed.Where(t => t.Tool.Confirmed).Select(t => t.Tool.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         return [.. listed.Select(t =>
@@ -116,6 +108,27 @@ internal sealed class MentorActionCatalog(
             };
         })];
     }
+
+    /// <summary>
+    /// The tools of the consumed MCP servers with their server, in the order of <see cref="GetMcpTools"/>: server by server
+    /// in the order of <see cref="MentorOptions.McpServers"/>, each as the last connection to it found them.
+    /// </summary>
+    private List<(string Server, Mcp.McpToolInventory.Tool Tool)> ListedMcpTools()
+        => services.GetService<Mcp.McpToolInventory>() is not { } inventory || _options.McpServers is not { Length: > 0 } servers
+            ? []
+            : servers
+                .Where(s => s is not null)
+                .Select(s => s.Name)
+                .Distinct(StringComparer.Ordinal)
+                .SelectMany(server => inventory.Of(server).Select(tool => (Server: server, Tool: tool)))
+                .ToList();
+
+    /// <summary>
+    /// Story 1879 — what the gate would offer the user of <paramref name="query"/> on its surface, by the gate's own code
+    /// (<see cref="MentorGatePreview"/>), with the MCP servers' tools as <see cref="GetMcpTools"/> lists them.
+    /// </summary>
+    public ValueTask<MentorGateReport?> EvaluateGateAsync(MentorGateQuery query, CancellationToken cancellationToken = default)
+        => new MentorGatePreview(discovery, _options, services, ListedMcpTools()).EvaluateAsync(query, cancellationToken);
 
     /// <summary>
     /// Story 1285 — the one public trace of where the actions come from: one registration per origin and class, in the

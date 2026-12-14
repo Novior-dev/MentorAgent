@@ -71,6 +71,17 @@ public sealed class MeasuredQuestionTests
     }
 
     [Fact]
+    public void The_announced_action_question_measured_after_calls_is_unchanged_BUG_264()
+    {
+        // Bug 1968 — measured on gpt-4.1 with the reads marked on the "Called:" line as the code marks them: a change to
+        // the question or to the mark is measured again before it is made.
+        var measured = Measured("bug264-after-calls.txt");
+
+        AnnouncedActionCheck.QuestionAfterCalls.Replace("\r\n", "\n").Should().Be(measured);
+        AnnouncedActionCheck.ReadOnlyMark.Should().Be(" (read-only)");
+    }
+
+    [Fact]
     public void With_actions_offered_the_page_rule_says_what_is_offered_and_gives_no_example_of_a_request()
     {
         var page = new[] { "- sort_tickets: The tickets: sorts the rows by a column" };

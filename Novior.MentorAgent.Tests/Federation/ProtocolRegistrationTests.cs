@@ -368,11 +368,15 @@ public sealed class ProtocolRegistrationTests
     public void The_core_assembly_references_no_ASP_NET_Core_server_assembly()
     {
         // What makes a MAUI target compile: Microsoft.AspNetCore.Components* ship as NuGet packages for
-        // every platform; anything else from ASP.NET Core comes only with Microsoft.AspNetCore.App.
+        // every platform; anything else from ASP.NET Core comes only with Microsoft.AspNetCore.App. Story 2036:
+        // Microsoft.AspNetCore.Authorization and Microsoft.AspNetCore.Metadata are NuGet packages for every platform
+        // too, already brought by Components (which depends on Authorization, which depends on Metadata): the pages
+        // read from the routes are checked with their [Authorize] and [AllowAnonymous].
         var references = typeof(MentorOptions).Assembly.GetReferencedAssemblies().Select(a => a.Name!).ToList();
 
         references.Where(n => n.StartsWith("Microsoft.AspNetCore.", StringComparison.Ordinal))
-            .Should().OnlyContain(n => n.StartsWith("Microsoft.AspNetCore.Components", StringComparison.Ordinal));
+            .Should().OnlyContain(n => n.StartsWith("Microsoft.AspNetCore.Components", StringComparison.Ordinal)
+                                       || n == "Microsoft.AspNetCore.Authorization" || n == "Microsoft.AspNetCore.Metadata");
         references.Should().NotContain(n => n.EndsWith(".AspNetCore", StringComparison.Ordinal));
         references.Should().NotContain(n => n.StartsWith("Microsoft.Agents.AI.Hosting", StringComparison.Ordinal));
     }

@@ -58,6 +58,12 @@ public sealed class HubStateServiceDecorator : IDisposable
 
     public void SetConnectionId(string connectionId) => _connectionId = connectionId;
 
+    /// <summary>
+    /// Story 1863 — the runner of the UI actions of a client that answers them, set by the hub with the connection. Not
+    /// a parameter of the constructor, which is public: a new one would break the hosts that build the decorator.
+    /// </summary>
+    internal HubUIActionRunner? UIActions { get; set; }
+
     // â”€â”€ Page context snapshot â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public void ApplySnapshot(PageContextSnapshot snapshot)
@@ -70,19 +76,24 @@ public sealed class HubStateServiceDecorator : IDisposable
         foreach (var (key, value) in snapshot.ContextData)
             _pageContext.Set(key, value);
 
+        // Story 1863: a client that answers its UI actions gets UIActionRun, and the turn waits for its outcome.
+        var runner = snapshot.AnswersUIActions && UIActions is { IsBound: true } bound ? bound : null;
+
         // Register pseudo UI-action handlers that forward invocations to the client
         foreach (var action in snapshot.UIActions)
         {
             var capturedAction = action; // capture for lambda
             // The overload that keeps the client's ParameterHint: the model reads the parameter's
             // shape only from that text ("(parameter: integer)"), and the 3-argument overload dropped it.
-            // Still fire-and-forget: the browser runs the action; the turn does not wait for it.
+            // A client that does not answer gets it fire-and-forget, as up to 1.6.0: the turn does not wait for it.
             _pageContext.RegisterUIActionAsync(
                 capturedAction.Name,
                 capturedAction.Description,
                 param =>
                 {
                     var paramJson = param is not null ? JsonSerializer.Serialize(param) : null;
+                    if (runner is not null)
+                        return runner.RunAsync(capturedAction.Name, paramJson);
                     _ = SendAsync("UIActionRequested", capturedAction.Name, paramJson);
                     return Task.CompletedTask;
                 },

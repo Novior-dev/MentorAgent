@@ -412,7 +412,9 @@ public sealed class A2AServerSurfaceTests
             o.A2AServerUrl = "http://localhost/a2a";
             o.MemoryAutoCapture = false;
             o.CheckAnnouncedActions = true;
-            o.ClassifierChatClient = new Novior.MentorAgent.Tests.Fakes.FakeChatClient().Say("CLAIMED");
+            // The classifier names an action the turn did not call: after reads only, a verdict with no tool asks for
+            // nothing more (BUG-264).
+            o.ClassifierChatClient = new Novior.MentorAgent.Tests.Fakes.FakeChatClient().Say("CLAIMED mark_order_reviewed");
         },
         configureApp: a => a.UseEndpoints(e => e.MapMentorAgentA2A()));
 
@@ -430,7 +432,7 @@ public sealed class A2AServerSurfaceTests
 
         var answer = await AskOverA2AAsync(app, "quanti ordini sono stati consegnati?");
 
-        app.Logs.Records.Should().Contain(r => r.Message.Contains("Announced-action check: CLAIMED after 1 call(s)"));
+        app.Logs.Records.Should().Contain(r => r.Message.Contains("Announced-action check: CLAIMED mark_order_reviewed after 1 call(s)"));
         answer.Should().Be("Gli ordini consegnati sono 2; nessuna azione è stata fatta.",
             "only the second reply is returned: one reply per task, never two joined");
     }
@@ -470,7 +472,9 @@ public sealed class A2AServerSurfaceTests
                 o.A2AServerUrl = "http://localhost/a2a";
                 o.MemoryAutoCapture = false;
                 o.CheckAnnouncedActions = true;
-                o.ClassifierChatClient = new Novior.MentorAgent.Tests.Fakes.FakeChatClient().Say("CLAIMED");
+                // The classifier names an action the turn did not call: after reads only, a verdict with no tool asks for
+                // nothing more (BUG-264).
+                o.ClassifierChatClient = new Novior.MentorAgent.Tests.Fakes.FakeChatClient().Say("CLAIMED mark_order_reviewed");
                 o.ChatClient = new BreaksMidReply(o.ChatClient!, breakOn: 3);   // the read, the reply, the second request
             },
             configureApp: a => a.UseEndpoints(e => e.MapMentorAgentA2A()));

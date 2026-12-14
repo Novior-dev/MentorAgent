@@ -5,8 +5,23 @@ namespace Novior.MentorAgent.Abstractions.Interfaces;
 /// requires, whether the user confirms it, and the description the model reads. The code says what it says —
 /// <c>[MentorAction(Enabled = false)]</c> ships an action off, <c>RequiredRoles</c> names who may run it,
 /// <c>RequiresConfirmation</c> asks first, <c>Description</c> tells the model what it does — and the governor may
-/// answer otherwise, for every session. For the application's own actions only, those <c>IMentorActionCatalog</c> lists: not the tools
-/// of the MCP servers the application consumes, not an agent source's own, never MentorAgent's.
+/// answer otherwise, for every session. For the application's own actions, those <c>IMentorActionCatalog</c> lists, and
+/// for the tools of the MCP servers the application consumes — whether each is on, its roles and its confirmation, not
+/// its description; not an agent source's own tools, never MentorAgent's.
+///
+/// <para>
+/// A tool of an MCP server the application consumes is asked about with
+/// <see cref="Models.MentorActionRequest.Provenance"/> <see cref="Models.MentorActionProvenance.McpServer"/> and the
+/// server's <c>Name</c> in <see cref="Models.MentorActionRequest.ProvenanceName"/>. The code's word is the server's
+/// entry in <c>MentorOptions.McpServers</c>: the tool is on, with the roles and the confirmation its <c>Tools</c> gives
+/// it, or the server's <c>RequiresConfirmation</c>. The governor answers in place of it as for an action, and the
+/// policies still decide after it. It never offers a tool the server's <c>AllowedTools</c> leaves out, and the
+/// description stays the server's: <see cref="GetDescriptionAsync"/> is not asked for such a tool. <b>A governor that
+/// decides by the tool's name alone answers for a server's tool of that name too: check
+/// <see cref="Models.MentorActionRequest.Provenance"/>.</b> A server's tool never has the name of one of the
+/// application's actions — the session leaves such a tool out — so an answer written for an action never reaches one;
+/// an answer for a name the application does not have, or the same answer for every name, does.
+/// </para>
 ///
 /// <para>
 /// <b>Registering a governor gives whoever implements it the power to widen what the code allows</b>: an action the
@@ -115,7 +130,7 @@ public interface IMentorActionGovernor
     /// <see langword="null"/>, or a blank text: the code's. The action's name and the schema of its arguments never
     /// change, and the code's <c>ProactiveHint</c> still follows the description. Asked only for an action that is on,
     /// after its confirmation, as a session builds its tools and on every <c>tools/list</c> of the MCP server — never
-    /// at a call.
+    /// at a call. Never for a tool of an MCP server the application consumes: its description is its server's.
     /// <para>
     /// The answer is what the model reads: the tools of the coordinator, the specialists and the team members, the
     /// texts tool filtering ranks, the classifiers, and the MCP server's <c>tools/list</c>. What the user sees stays

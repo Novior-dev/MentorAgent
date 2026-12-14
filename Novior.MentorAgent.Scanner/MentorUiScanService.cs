@@ -351,6 +351,35 @@ internal sealed class MentorUiScanService(
     }
 
     /// <summary>The paths of the links of a page with its own origin, without query or fragment, none inside data-mentor-exclude.</summary>
+    /// <summary>
+    /// BUG-299: how long a page that shows no element yet is waited for: <see cref="MentorUiScannerOptions.PageTimeout"/>,
+    /// unless the tests set a wait of their own.
+    /// </summary>
+    internal static TimeSpan EmptyWait(MentorUiScannerOptions options) => options.EmptyPageWait ?? options.PageTimeout;
+
+    /// <summary>
+    /// BUG-299: what <paramref name="script"/> reads of the page just opened. A page that shows no element yet, as a
+    /// WebAssembly app's loading screen while its runtime downloads, which stays still long enough to look settled, is
+    /// waited for and read again until an element shows or <paramref name="until"/>; <c>Empty</c> says it still showed
+    /// none then. Only an element the manifest keeps counts, not one it leaves out (hidden, disabled, excluded). A page
+    /// with elements is read once, with no wait.
+    /// </summary>
+    private static async Task<(JsonElement Read, bool Empty)> ReadShownAsync(CdpBrowser browser, string script, DateTime until,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var read = await browser.EvaluateAsync(script, cancellationToken).ConfigureAwait(false);
+            // An element the manifest would leave out does not count: the hidden error banner of a WebAssembly app's
+            // index.html, with its Reload link, is there while the app loads.
+            if (Read(read, [], out _).Count > 0) return (read, false);
+            var left = until - DateTime.UtcNow;
+            if (left <= TimeSpan.Zero) return (read, true);
+            await Task.Delay(left < TimeSpan.FromMilliseconds(500) ? left : TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
+            await browser.SettleAsync(until - DateTime.UtcNow, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     internal const string LinksScript = @"(() => {
           const paths = [];
           for (const a of document.querySelectorAll('a[href]')) {
@@ -370,6 +399,7 @@ internal sealed class MentorUiScanService(
     private async Task<List<(string Route, string? Component)>> LinksAsync(CdpBrowser browser, Uri site, CancellationToken cancellationToken)
     {
         var root = site.AbsolutePath;
+        var reader = Reader();
         var queue = new Queue<string>(["/"]);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "/" };
         var pages = new List<(string, string?)>();
@@ -380,6 +410,8 @@ internal sealed class MentorUiScanService(
             try
             {
                 await browser.OpenAsync(address, options.Value.PageTimeout, cancellationToken).ConfigureAwait(false);
+                // BUG-299: a page still loading has no link yet: it is waited for as the scan waits for it.
+                await ReadShownAsync(browser, reader, DateTime.UtcNow + EmptyWait(options.Value), cancellationToken).ConfigureAwait(false);
                 if (SamePage(await browser.LocationAsync(cancellationToken).ConfigureAwait(false), address)) pages.Add((route, null));
                 var links = await browser.EvaluateAsync(LinksScript, cancellationToken).ConfigureAwait(false);
                 if (links.ValueKind != JsonValueKind.Array) continue;
@@ -481,7 +513,12 @@ internal sealed class MentorUiScanService(
                         await browser!.OpenAsync(address, options.Value.PageTimeout, cancellationToken).ConfigureAwait(false);
                         // Sent elsewhere, to sign in or to be refused: the page is not this user's to read.
                         if (!SamePage(await browser.LocationAsync(cancellationToken).ConfigureAwait(false), address)) continue;
-                        page.Add(await browser.EvaluateAsync(reader, cancellationToken).ConfigureAwait(false), pass);
+                        // BUG-299: a page that shows nothing yet is waited for; once loaded, it may send the user elsewhere.
+                        var (shown, empty) = await ReadShownAsync(browser, reader, DateTime.UtcNow + EmptyWait(options.Value),
+                            cancellationToken).ConfigureAwait(false);
+                        if (!SamePage(await browser.LocationAsync(cancellationToken).ConfigureAwait(false), address)) continue;
+                        if (empty) page.ShowedNothing = true;
+                        page.Add(shown, pass);
 
                         var safe = await browser.EvaluateAsync($"({clicker})(null)", cancellationToken).ConfigureAwait(false);
                         var count = safe.ValueKind == JsonValueKind.Number ? safe.GetInt32() : 0;
@@ -535,6 +572,23 @@ internal sealed class MentorUiScanService(
                 continue;
             }
             var read = page.Elements();
+            // BUG-299: still nothing at the end of the wait. A read made too early does not take away what the last scan
+            // read: that stays, the page counts among those not read, and its fingerprint is not kept, so the next scan
+            // reads it again. A page never read before is in the manifest with none.
+            if (read.Count == 0 && page.ShowedNothing)
+            {
+                if (oldPages.TryGetValue(route, out var last) && last.Elements.Count > 0)
+                {
+                    logger.LogWarning("[MentorAgent] The scan read the page {Route} with no element after {Wait}; it keeps what the last scan read of it, and reads it again at the next scan (page.scan).",
+                        route, EmptyWait(options.Value));
+                    pages.Add(last);
+                    elements += last.Elements.Count;
+                    failed.Add(route);
+                    continue;
+                }
+                logger.LogWarning("[MentorAgent] The scan read the page {Route} with no element after {Wait}: it is in the manifest with none. If the page was still loading, a longer MentorAgent:Scanner:PageTimeout waits for it (page.scan).",
+                    route, EmptyWait(options.Value));
+            }
             // Read again and found the same: the page keeps the time it was read, so the manifest does not change.
             if (oldPages.TryGetValue(route, out var old) && old.ScannedAt is { } then && Same(old.Elements, read)) readAt = then;
             pages.Add(new MentorUiManifest.Page(route, readAt, read));
@@ -616,6 +670,9 @@ internal sealed class MentorUiScanService(
         private readonly HashSet<string> _left = new(StringComparer.Ordinal);
 
         internal DateTimeOffset? ReadAt { get; private set; }
+
+        /// <summary>BUG-299: a pass found the page still with no element at the end of the wait.</summary>
+        internal bool ShowedNothing { get; set; }
 
         /// <summary>The elements left out, as MentorAgent never lets them out, that no other read kept.</summary>
         internal int Excluded => _left.Count(s => !_kept.ContainsKey(s));

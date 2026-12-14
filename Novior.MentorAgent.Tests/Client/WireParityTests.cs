@@ -45,6 +45,12 @@ public sealed class WireParityTests(ITestOutputHelper output)
         foreach (Match m in Regex.Matches(hub, @"SendAsync\(""(\w+)""([^;]*)", RegexOptions.Singleline))
             events[m.Groups[1].Value] = CountArgs(m.Groups[2].Value);
 
+        // UIActionRun is sent by the runner of the UI actions a client answers (from 1.7.0), which then waits for
+        // the outcome; a client that does not answer gets UIActionRequested from the decorator.
+        var runner = File.ReadAllText(Path.Combine(RepoFiles.Root, RepoFiles.Server, "Hubs", "HubUIActionRunner.cs"));
+        foreach (Match m in Regex.Matches(runner, @"SendAsync\(""(\w+)""([^;]*)", RegexOptions.Singleline))
+            events[m.Groups[1].Value] = CountArgs(m.Groups[2].Value);
+
         return events;
     }
 

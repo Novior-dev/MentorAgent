@@ -1,5 +1,6 @@
 using Novior.MentorAgent.Abstractions.Models;
 using Novior.MentorAgent.Core;
+using Novior.MentorAgent.Options;
 using Novior.MentorAgent.Server.Auth;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.SignalR;
@@ -18,7 +19,7 @@ namespace Novior.MentorAgent.Server.Hubs;
 /// <c>AgentSession</c> persists across messages.
 ///
 /// Protocol:
-///   Client → Server: UpdatePageContext, ReportPages, ReportObservedPage, GetAssistantStatus, SendMessage,
+///   Client → Server: UpdatePageContext, ReportPages, ReportObservedPage, GetPageObservation, GetAssistantStatus, SendMessage,
 ///                    CancelRequest, ResetSession, RespondToApproval
 ///   Server → Client: StreamingChunk, StreamingCompleted, BusyChanged, Error, ActionExecuting,
 ///                    ActionCompleted, ActionFailed, ConfirmationRequired, NavigationRequested,
@@ -89,6 +90,11 @@ public class MentorHub : Hub
         var decorator = sp.GetRequiredService<HubStateServiceDecorator>();
         decorator.SetConnectionId(Context.ConnectionId);
         sp.GetService<HubRecipeRunner>()?.Bind(Context.ConnectionId);   // story 1638: before the orchestrator reads it
+        if (sp.GetService<HubUIActionRunner>() is { } uiActions)        // story 1863: before the snapshot is applied
+        {
+            uiActions.Bind(Context.ConnectionId);
+            decorator.UIActions = uiActions;
+        }
         sp.GetRequiredService<MentorServerUserContext>().User = Context.User;
         sp.GetRequiredService<MentorTransportUser>().User = Context.User;   // read before the host's provider (BUG-131)
         sp.GetRequiredService<MentorTurnContext>().Surface = MentorActionSurface.Hub;   // story 180
@@ -144,6 +150,19 @@ public class MentorHub : Hub
     /// </summary>
     public Task<bool> GetAssistantStatus()
         => Task.FromResult(_scopes.GetOrCreate(Context.ConnectionId).GetService<IMentorAssistantStatus>()?.IsOn ?? true);
+
+    /// <summary>
+    /// Story 1837 — whether the application observes its pages (<c>page.observe</c>): <c>AutoMentor.Enabled</c> and
+    /// <c>AutoMentor.ObservePages</c>, with MentorAgent's pages registered. <c>/mentor/agent.js</c> asks it when its
+    /// connection opens and at every reconnection, and while it is <see langword="false"/> observes nothing, not even a
+    /// first message. <see cref="ReportObservedPage"/> answers <see langword="false"/> in the same cases.
+    /// </summary>
+    public Task<bool> GetPageObservation()
+    {
+        var services = _scopes.GetOrCreate(Context.ConnectionId);
+        return Task.FromResult(services.GetService<MentorPageDirectory>() is not null
+            && services.GetService<IOptions<MentorOptions>>()?.Value.AutoMentor is { Enabled: true, ObservePages: true });
+    }
 
     private const string ObserverKey = "Novior.MentorAgent.ObservedPages";
 

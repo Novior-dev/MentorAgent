@@ -58,11 +58,13 @@ public sealed class MentorOptions
     /// </para>
     /// </remarks>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.None, Reason = "A language is no narrower than another.")]
     public MentorLanguage Language { get; set; } = MentorLanguage.English;
 
     /// <summary>Proactivity and mentorship level. Default: Standard.</summary>
     /// <remarks>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</remarks>
     [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.None, Reason = "The level is the style of the help, not a limit.")]
     public MentorshipLevel MentorshipLevel { get; set; } = MentorshipLevel.Standard;
 
     /// <summary>
@@ -73,6 +75,7 @@ public sealed class MentorOptions
     /// <para>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.FalseIsNarrower)]
     public bool ProactiveNextSteps { get; set; }
 
     // ── AI Provider ──────────────────────────────────────────────────────────────
@@ -370,6 +373,7 @@ public sealed class MentorOptions
     /// <para>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.None, Reason = "It only asks the model to format its replies as Markdown, which the widget renders safely either way: it limits nothing.")]
     public bool EnableRichResponses { get; set; } = true;
 
     /// <summary>
@@ -389,6 +393,7 @@ public sealed class MentorOptions
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.FalseIsNarrower)]
     public bool EnableGenerativeCards { get; set; } = true;
 
     // ── Wave 5 · #13 Multimodal image input ───────────────────────────────────
@@ -819,6 +824,7 @@ public sealed class MentorOptions
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.None, Reason = "Its value is code, a delegate, not a value set from outside.")]
     public Func<MentorConfirmationContext, string?>? ConfirmationMessage { get; set; }
 
     /// <summary>
@@ -838,6 +844,7 @@ public sealed class MentorOptions
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited)]
     public TimeSpan ConfirmationTimeout { get; set; } = TimeSpan.Zero;
 
     /// <summary>
@@ -851,6 +858,7 @@ public sealed class MentorOptions
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.None, Reason = "It is the time the application's policies are given: a shorter one refuses more, but by making them fail, not by a rule.")]
     public TimeSpan ActionPolicyTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     // ── Wave 3 · #7 Middleware suite ──────────────────────────────────────────
@@ -1149,6 +1157,7 @@ public sealed class MentorOptions
     /// <para>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.TrueIsNarrower)]
     public bool RefuseOutOfScope { get; set; }
 
     /// <summary>
@@ -1215,6 +1224,7 @@ public sealed class MentorOptions
     /// <para>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited)]
     public int MaxSessionMessages { get; set; } = 50;
 
     /// <summary>
@@ -1299,10 +1309,11 @@ public sealed class MentorOptions
 
     /// <summary>
     /// Maximum number of matched business tools to keep when <see cref="EnableToolFiltering"/>
-    /// is active. Core tools are always kept on top of this. Default: 12
+    /// is active. Core tools are always kept on top of this. Default: 12. A value below 1 counts as 1.
     /// <para>Read again for every new session: a change made while the application runs applies to the sessions that begin after it (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Session)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.LowerIsNarrower)]
     public int ToolFilterMaxTools { get; set; } = 12;
 
     /// <summary>
@@ -1449,6 +1460,7 @@ public sealed class MentorOptions
     /// Default: <see langword="true"/>.
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.TrueIsNarrower)]
     public bool CheckAnnouncedActions { get; set; } = true;
 
     /// <summary>
@@ -1467,6 +1479,7 @@ public sealed class MentorOptions
     /// <summary>Visual feedback during tool call execution. Default: true</summary>
     /// <remarks>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</remarks>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.None, Reason = "It shows the user what an action is doing while it runs: it limits nothing.")]
     public bool EnableActionFeedback { get; set; } = true;
 
     /// <summary>
@@ -1661,6 +1674,7 @@ public sealed class MentorOptions
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.TrueIsNarrower)]
     public bool EnableSafetyCheck { get; set; } = false;
 
     /// <summary>
@@ -1741,14 +1755,18 @@ public sealed class MentorOptions
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.LowerIsNarrowerZeroIsUnlimited)]
     public int RateLimitPerUser { get; set; } = 0;
 
     /// <summary>
     /// Duration in seconds of the rate limiting window. Default: 60.
     /// E.g.: 60 → the window resets every minute.
+    /// Zero or a negative value: the window starts again with every message, so <see cref="RateLimitPerUser"/> never
+    /// refuses one.
     /// <para>Read again at every turn: a change made while the application runs applies from the next turn of every session (<see cref="MentorRuntimeOptions"/>).</para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Turn)]
+    [MentorOptionNarrowing(MentorOptionNarrowing.HigherIsNarrower)]
     public int RateLimitWindowSecs { get; set; } = 60;
 
     // ── MCP Client (consume external MCP servers) ────────────────────────────

@@ -446,4 +446,56 @@ public sealed class MentorDashboardTests : ComponentTestBase
         cut.Find(".bm-dash__title").TextContent.Should().NotBeEmpty();
         cut.Markup.Should().NotContain("dash.title", "an untranslated key means the localizer was not resolved");
     }
+
+    // ── Story 2183: one id, two providers ───────────────────────────────────────
+
+    /// <summary>
+    /// Story 2183 — the same id on two providers is two rows. Each is named with its provider and chosen on its own: with
+    /// the id alone as the option's value, the second row could never be chosen.
+    /// </summary>
+    [Fact]
+    public void Two_rows_with_one_id_and_two_providers_are_chosen_one_at_a_time()
+    {
+        var cut = RenderDash(Snapshot() with
+        {
+            Models =
+            [
+                new MentorModelUsage
+                {
+                    ModelId = "gpt-4.1", Provider = "openai", Kind = MentorModelKind.Cheap,
+                    InputTokens = 111, OutputTokens = 11, RequestCount = 7,
+                },
+                new MentorModelUsage
+                {
+                    ModelId = "gpt-4.1", Provider = "azure.ai.inference", Kind = MentorModelKind.Strong,
+                    InputTokens = 444, OutputTokens = 44, RequestCount = 3,
+                },
+            ],
+        });
+
+        var options = cut.FindAll(".bm-dash__select option").Skip(1).ToList();
+        options.Select(o => o.GetAttribute("value")).Should().OnlyHaveUniqueItems();
+        options.Select(o => o.TextContent).Should().OnlyHaveUniqueItems();
+        cut.FindAll(".bm-dash__table tbody tr td:first-child").Select(c => c.TextContent)
+            .Should().Contain(["gpt-4.1 · openai", "gpt-4.1 · azure.ai.inference"]);
+
+        cut.Find(".bm-dash__select").Change(options[1].GetAttribute("value"));
+        var strong = cut.FindAll(".bm-dash__stat-val").Select(e => e.TextContent).ToList();
+        strong.Should().Contain("444").And.NotContain("111");
+
+        cut.Find(".bm-dash__select").Change(options[0].GetAttribute("value"));
+        var cheap = cut.FindAll(".bm-dash__stat-val").Select(e => e.TextContent).ToList();
+        cheap.Should().Contain("111").And.NotContain("444");
+    }
+
+    [Fact]
+    public void A_row_with_no_provider_keeps_the_value_and_the_label_it_had()
+    {
+        var cut = RenderDash();
+
+        var option = cut.FindAll(".bm-dash__select option")[1];
+        option.GetAttribute("value").Should().Be("gpt-4o-mini");
+        option.TextContent.Should().StartWith("gpt-4o-mini (");
+        cut.Find(".bm-dash__table tbody tr td").TextContent.Should().Be("gpt-4o-mini");
+    }
 }

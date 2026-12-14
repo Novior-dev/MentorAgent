@@ -33,7 +33,7 @@ public sealed class HubInvocationSnippetTests
 
     private static IEnumerable<(string Readme, int Line, string Text)> Invocations()
     {
-        foreach (var (name, path) in RepoFiles.Readmes)
+        foreach (var (name, path) in RepoFiles.Documents)
         {
             var lines = File.ReadAllLines(path);
             for (var i = 0; i < lines.Length; i++)

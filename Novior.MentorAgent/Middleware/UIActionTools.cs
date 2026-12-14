@@ -448,3 +448,14 @@ internal sealed class MentorUIActionFailedException(string actionName, Exception
     /// <summary>The handler's own exception.</summary>
     internal Exception Handler => InnerException!;
 }
+
+/// <summary>
+/// Story 1863 — a UI action that a client of the hub ran in the browser, and that threw there. The client sends the type
+/// of its exception, never its message: the gate records that type, and the model reads a fixed sentence.
+/// </summary>
+internal sealed class MentorUIActionClientException(string clientType)
+    : Exception($"The page's action failed in the browser ({clientType}).")
+{
+    /// <summary>The type of the exception in the client, as the client sent it.</summary>
+    internal string ClientType { get; } = clientType;
+}

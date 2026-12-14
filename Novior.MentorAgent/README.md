@@ -273,7 +273,7 @@ builder.Services.AddMentorAgent(options =>
 	options.ChatClient = new AzureOpenAIClient(
 			new Uri("https://myresource.openai.azure.com"),
 			new AzureKeyCredential(builder.Configuration["AzureOpenAI:Key"]!))
-		.GetChatClient("gpt-4o-mini")
+		.GetChatClient("gpt-4.1-mini")
 		.AsIChatClient();
 
 	// Assemblies to scan for agents, actions, and pages
@@ -291,7 +291,7 @@ In `MainLayout.razor` (or `App.razor`):
 <ChatWidget />
 ```
 
-That's it. The widget injects its own CSS and JS automatically — no changes to `App.razor` or `_Host.cshtml` are required. Only `ChatWidget` does this: a surface composed from the package's components without `ChatWidget` must add the `<link>` to `_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.6.0` and the `<script>` for `_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.6.0` itself, or it renders unstyled and voice, paste and drag-and-drop stay off. The `?v=` is the version of the package you install: change it when you upgrade.
+That's it. The widget injects its own CSS and JS automatically — no changes to `App.razor` or `_Host.cshtml` are required. Only `ChatWidget` does this: a surface composed from the package's components without `ChatWidget` must add the `<link>` to `_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0` and the `<script>` for `_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0` itself, or it renders unstyled and voice, paste and drag-and-drop stay off. The `?v=` is the version of the package you install: change it when you upgrade.
 
 > **The widget must be interactive.** In a Blazor Web App make the app interactive as a whole — `<Routes @rendermode="InteractiveServer" />` in `App.razor` (the template's *Interactivity location: Global*). In a layout that renders statically, `<ChatWidget />` shows its button and nothing happens when it is clicked. A page rendered statically has no circuit either, so it cannot register `IMentorPageContext` data or UI actions. For Auto / WebAssembly apps see [Blazor Server vs Blazor WASM](#blazor-server-vs-blazor-wasm).
 
@@ -325,14 +325,14 @@ MentorAgent supports any provider via two entry points: `IChatClient` (recommend
 ```csharp
 // ── Azure OpenAI — Chat Completions
 options.ChatClient = new AzureOpenAIClient(endpoint, credential)
-	.GetChatClient("gpt-4o-mini").AsIChatClient();
+	.GetChatClient("gpt-4.1-mini").AsIChatClient();
 
 // ── Azure OpenAI — Responses API (service-managed history)
 // GetResponsesClient() takes no argument — the deployment name goes to AsIChatClient.
 // The Responses client is experimental in the OpenAI SDK: without the pragma the build fails with OPENAI001.
 #pragma warning disable OPENAI001
 options.ChatClient = new AzureOpenAIClient(endpoint, credential)
-	.GetResponsesClient().AsIChatClient("gpt-4o-mini");
+	.GetResponsesClient().AsIChatClient("gpt-4.1-mini");
 #pragma warning restore OPENAI001
 // Required with Responses: the service owns the conversation, and the Agent Framework refuses to combine
 // its conversation id with a local ChatHistoryProvider — without this every turn fails with
@@ -394,7 +394,7 @@ options.CoordinatorSampling = new MentorSamplingOptions { Temperature = 0.2f, To
 // ── Azure AI Foundry (AIProjectClient) — requires AIAgent, and:
 //    <PackageReference Include="Microsoft.Agents.AI.Foundry" Version="[1.17.0-preview.260804.1]" />
 options.Agent = new AIProjectClient(endpoint, credential)
-	.AsAIAgent(model: "gpt-4o-mini", instructions: "You are a helpful assistant.");
+	.AsAIAgent(model: "gpt-4.1-mini", instructions: "You are a helpful assistant.");
 
 // ── Anthropic Claude — requires AIAgent, and: dotnet add package Microsoft.Agents.AI.Anthropic --prerelease
 options.Agent = new AnthropicClient() { APIKey = apiKey }
@@ -850,7 +850,7 @@ Each registered UI action becomes its **own named AI tool**, handed to every run
 - Skips, with a warning, an action whose name matches a tool the coordinator already has (an L1 action, an MCP tool, `navigate_to`…) — give UI actions names of their own
 - Enables reliable multi-action chains
 
-From 1.4.0 the coordinator calls a UI action through the **gate**, like every other action: the action policies and their before-action hook are asked about it, the observers receive its decisions, it gets a span, and Stop reaches it. Nothing else changes: a UI action asks for no confirmation and needs no role of its own — a policy can still stop it or ask the user to confirm it — and the widget shows its start and end as before. The text of its decisions is its description. A UI action whose handler throws is `Failed`, `exception`, with the type of the handler's exception, and the model gets the message `OnException` gives, else the exception's (up to 1.4.0 it was `Executed`, BUG-241). A UI action a client of the hub runs (WebAssembly, React, MAUI…) is `Executed` as soon as the request is sent to the client: the server is not told whether the client's handler succeeded. The policies also decide whether it is offered, as for the application's actions: one their `IsAllowedAsync` does not allow at `Offer` — asked with `Kind` `UI` and the page's name — is left out of the turn's requests, the actions of a page `navigate_to` opens during the turn included, and a call to it anyway is refused. A limit: when nothing was left out as the turn started, an action left out only once `navigate_to` opened its page does not add the notice that some actions are not available to that turn's instructions; it is still not offered, and a call to it is still refused. A model that keeps calling actions is stopped by the run's cap, the same as for the application's own actions: 40 calls in a turn, Microsoft.Extensions.AI's default for the agent's function-invoking client (up to 1.3.1 a loop of the page's own stopped at 10).
+From 1.4.0 the coordinator calls a UI action through the **gate**, like every other action: the action policies and their before-action hook are asked about it, the observers receive its decisions, it gets a span, and Stop reaches it. Nothing else changes: a UI action asks for no confirmation and needs no role of its own — a policy can still stop it or ask the user to confirm it — and the widget shows its start and end as before. The text of its decisions is its description. A UI action whose handler throws is `Failed`, `exception`, with the type of the handler's exception, and the model gets the message `OnException` gives, else the exception's (up to 1.4.0 it was `Executed`, BUG-241). A UI action a client of the hub runs (WebAssembly, React, MAUI…) is `Executed` when the client says the page ran it, and `Failed`, `exception`, with the type the client sent, when the page threw; without an answer within 30 seconds it is `Failed` with `System.TimeoutException` (from 1.7.0; the Novior.MentorAgent.Blazor WebAssembly client answers, and the Novior.MentorAgent.Server README says how another client does, under `UIActionRun`). On a client that does not answer, such as one written for 1.6.0 or earlier, it is `Executed` as soon as the request is sent, as before: the server is not told whether the client's handler succeeded. The policies also decide whether it is offered, as for the application's actions: one their `IsAllowedAsync` does not allow at `Offer` — asked with `Kind` `UI` and the page's name — is left out of the turn's requests, the actions of a page `navigate_to` opens during the turn included, and a call to it anyway is refused. A limit: when nothing was left out as the turn started, an action left out only once `navigate_to` opened its page does not add the notice that some actions are not available to that turn's instructions; it is still not offered, and a call to it is still refused. A model that keeps calling actions is stopped by the run's cap, the same as for the application's own actions: 40 calls in a turn, Microsoft.Extensions.AI's default for the agent's function-invoking client (up to 1.3.1 a loop of the page's own stopped at 10).
 
 On Path B the gate decides the action `invoke_ui_action` names, as on Path A: the policies and the observers see the action, under its own name and with `Kind` `UI`, and so does `OnToolResult`; a name the page does not have stays `invoke_ui_action`'s. There is no offer of the actions at the start of the turn on Path B: the policies decide at the call.
 
@@ -1889,8 +1889,12 @@ The same in configuration, `MentorAgent:McpServers:<i>:Tools:<tool>:…`:
   may join a turn whose question matched no action ([Semantic tool filtering](#semantic-tool-filtering)), and a tool
   that asks for a confirmation never counts as only reading.
 
-A rule left unset follows the server, and a server without `Tools` behaves as before. Your action policies decide such
-a tool as any tool of its server, and read its roles and its confirmation in the request (`Provenance` `McpServer`,
+A rule left unset follows the server, and a server without `Tools` behaves as before. These rules are the code's word:
+from 1.7.0 an `IMentorActionGovernor` may answer in place of them for whether the tool is on, its roles and its
+confirmation, see
+[Governing actions from outside the code](#governing-actions-from-outside-the-code--imentoractiongovernor).
+Your action policies decide such a tool as any tool of its server, and read its roles and its confirmation in the
+request (`Provenance` `McpServer`,
 `ProvenanceName` the server's `Name`). A rule for a tool the server does not offer, or that `AllowedTools` leaves out,
 has no effect, and a Warning names the server and the tool when it connects. Two entries whose names differ only in
 case, an entry with no name, or an empty role stop the application at startup. `IMentorActionCatalog.GetMcpTools()`
@@ -2498,7 +2502,7 @@ builder.Services.AddMentorAgentBlazor(options =>
 ```
 
 > ⚠️ **Three WASM-only setup steps** not required in Blazor Server:
-> 1. **CSS/JS links** — in a standalone WASM app the static `index.html` is served before the .NET runtime starts, so the widget cannot inject its own assets. A Blazor Web App has no `index.html`: prerendered, the widget writes the tags itself; without prerendering they go in `App.razor`. Where you add them, add `<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.6.0" rel="stylesheet" />` and `<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.6.0"></script>` manually — **set the `?v=` to the version of the package you install and change it on every upgrade**, because nothing fingerprints these two and a cached older `MentorAgent.js` silently costs you the onboarding tour and streaming voice.
+> 1. **CSS/JS links** — in a standalone WASM app the static `index.html` is served before the .NET runtime starts, so the widget cannot inject its own assets. A Blazor Web App has no `index.html`: prerendered, the widget writes the tags itself; without prerendering they go in `App.razor`. Where you add them, add `<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0" rel="stylesheet" />` and `<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0"></script>` manually — **set the `?v=` to the version of the package you install and change it on every upgrade**, because nothing fingerprints these two and a cached older `MentorAgent.js` silently costs you the onboarding tour and streaming voice.
 > 2. **CORS + absolute `HubUrl`** when the WASM app and the server are on different origins (different ports). Confirmations and Stop (`POST /mentor/approve`, `/mentor/cancel`) then go to the hub's origin with the `AccessTokenProvider` token, through the `HttpClient` the client registers (step 3). See the [Novior.MentorAgent.Server](https://www.nuget.org/packages/Novior.MentorAgent.Server) and [Novior.MentorAgent.Blazor](https://www.nuget.org/packages/Novior.MentorAgent.Blazor) READMEs.
 > 3. **An `HttpClient` in the client project** — the widget sends Stop and confirmations through it, and `AddMentorAgentBlazor()` does not register one. The standalone WebAssembly template does; the client project of a Blazor Web App does not, and without it the WebAssembly runtime does not start (`CannotResolveService … HttpClient`). Add `builder.Services.AddScoped(sp => new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });` to its `Program.cs`, as in the snippet above.
 
@@ -2529,7 +2533,7 @@ with `NU1605`: `Microsoft.Extensions.Hosting` came in with the same server depen
 
 ```xml
 <!-- in the <ItemGroup> the MAUI template generated -->
-<PackageReference Include="Novior.MentorAgent" Version="1.6.0" />
+<PackageReference Include="Novior.MentorAgent" Version="1.7.0" />
 ```
 
 **2 · Reference the widget's static assets.** A MAUI app serves `wwwroot/index.html` itself, and the
@@ -3020,6 +3024,7 @@ The log names the exception's type, never its message.
 | `RequiredRoles` | The roles the action requires, any one of which is enough; empty when it requires none. They are the `IMentorActionGovernor`'s when it gives them; a question to the governor itself carries the code's |
 | `RequiresConfirmation` | Whether the action asks for a confirmation of its own — the attribute, `RequiresApproval` or an MCP server's `RequiresConfirmation` — with `RequireConfirmation` on; the `IMentorActionGovernor`'s answer when it gives one. A question to the governor itself carries the code's |
 | `Services` | The services of the conversation's scope: the circuit, the hub connection, the request, the A2A task; on the MCP server, the request's. Never the root services: resolve a scoped service of yours there, a `DbContext` or the current tenant |
+| `IsPreview` | `true` when `IMentorActionCatalog.EvaluateGateAsync` asks, to show what the gate would offer: nothing runs then, so a policy or a governor must have no effect of its own — count nothing towards a limit, write no audit entry, send no notification. There is no `SessionId`, `TurnId` or `PageName` (from 1.7.0) |
 
 **Where policies are asked:**
 
@@ -3081,7 +3086,71 @@ of `McpServers`, each server's tools in the order it gives them; a tool `Allowed
 MentorAgent or your application already uses, is not listed. A name two servers give is listed with each, and the
 first is the one the agent calls. A server is listed once MentorAgent has connected to it — at startup with
 `WarmUpAtStartup`, otherwise for the first session — with what its last connection found, which a connection that
-fails keeps.
+fails keeps. Like `GetActions()`, it says what the code says and does not ask the governor; what a user would be
+offered, the governor's answers included, is `EvaluateGateAsync` (below).
+
+**What the gate would offer a user — `EvaluateGateAsync` (from 1.7.0).** For an administration page that shows
+what a role may do, before anybody tries: given a user, a surface and a tenant, it runs the gate's own code — the
+governor, the roles, the policies' `IsAllowedAsync` at `Offer` and the confirmation — for the coordinator's, the
+specialists' and the team members' actions, then the tools of the MCP servers you consume.
+
+```csharp
+var report = await catalog.EvaluateGateAsync(new MentorGateQuery
+{
+    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, "Manager")], "preview")),
+    Surface = MentorActionSurface.Hub,
+});
+foreach (var entry in report?.Entries ?? [])
+{
+    var outcome = entry.Offered ? entry.Outcome.ToString() : "not offered";
+    Console.WriteLine($"{entry.ToolName}: {outcome} {entry.ReasonCode}");
+}
+```
+
+- **The query.** `User` is a `ClaimsPrincipal` or `null` for nobody signed in; a principal built with the roles alone
+  is enough. It is described, never signed in. `Surface` is `InProcess`, `Hub`, `Sse` or `A2A`; `TenantId` is the
+  tenant the governor and the policies read, with an `IMentorTenantResolver` (which is not asked).
+- **Each `MentorGateEntry`** says whether the action is `Offered`, the `Outcome` a call would get (`Allowed`,
+  `ConfirmationRequested`, `Denied`, `PolicyFailed`) with its `MentorActionReasons` code, the roles and the
+  confirmation, and whether they are the governor's. On `A2A` an action that asks for a confirmation is refused
+  (`nobody-to-confirm`).
+- **Nothing runs:** no action, no model, no turn, no session, and no `IMentorActionObserver` hears of it. The governor
+  and the policies are asked in a scope of their own with `MentorActionRequest.IsPreview` set, and must then have no
+  effect of their own.
+- **What it does not see** is listed in `NotEvaluated` (`MentorGateNotEvaluated`): the page's actions, tool
+  filtering, the policies' decisions about a call's arguments, the guardrails, MentorAgent's own tools, the agent
+  sources, Native mode's auto-approval and the tenant resolver. An entry that says `Allowed` can still be stopped by
+  one of them.
+- **`null` means "not evaluated", never "no action offered":** for the `Mcp` surface, whose server decides by rules
+  of its own in Novior.MentorAgent.Server, and from a catalogue the application wrote before this member.
+
+A policy that does something of its own as it decides — an audit entry, a notification — does it only when
+`IsPreview` is false. A limit on calls is read as MentorAgent decides what to offer, and counted only before a call
+runs, in `BeforeActionAsync`, which a preview never asks:
+
+```csharp
+public async ValueTask<bool> IsAllowedAsync(MentorActionRequest request, CancellationToken ct)
+{
+    var limits = request.Services.GetRequiredService<ICallLimits>();   // your own service
+    var allowed = await limits.IsUnderLimitAsync(request.User, request.ToolName, ct);   // reads, counts nothing
+    if (!allowed && !request.IsPreview)
+        await limits.NotifyLimitReachedAsync(request.User, request.ToolName, ct);   // not for a preview
+    return allowed;
+}
+
+public async ValueTask<MentorActionVerdict> BeforeActionAsync(MentorActionRequest request, CancellationToken ct)
+{
+    var limits = request.Services.GetRequiredService<ICallLimits>();
+    return await limits.CountAndCheckAsync(request.User, request.ToolName, ct)   // once a call, never in a preview
+        ? MentorActionVerdict.Proceed
+        : MentorActionVerdict.Stop("The limit for this action is reached.");
+}
+```
+
+`IsAllowedAsync` is asked at every offer, on every turn, and again after the user confirmed a call: it reads only.
+`BeforeActionAsync` comes before the confirmation, so a call the user then declines has counted too.
+
+The rule is `gate.preview` in [ACTION-RULES.md](https://github.com/Novior-dev/MentorAgent/blob/main/ACTION-RULES.md).
 
 **Where each action came from — `GetRegistrations()`.** The catalogue also gives one `MentorActionRegistration` per
 origin and per class, one per endpoint declared as an action, then one per page that declared UI actions:
@@ -3122,7 +3191,7 @@ card does not show it, and a call to it does not run (`Denied`, `disabled`). Wit
 
 An `IMentorActionGovernor` decides from outside the code whether each of the application's actions is on, the
 roles it requires, whether the user confirms it, and the description the model reads, from an administration
-console for example:
+console for example. From 1.7.0 it decides the first three for the tools of the MCP servers you consume too:
 
 ```csharp
 // Shipped off: it runs only where the governor turns it on
@@ -3149,6 +3218,21 @@ public sealed class ConsoleGovernor(IConsoleCatalog console) : IMentorActionGove
 }
 
 builder.Services.AddMentorActionGovernor<ConsoleGovernor>();
+```
+
+> ⚠️ **Upgrading to 1.7.0 with a governor of your own.** It is now asked about the tools of the MCP servers you
+> consume too. A server's tool never has the name of one of your actions — the session leaves such a tool out — so
+> an answer written for an action never reaches one; but an answer for a name your application does not have, or the
+> same answer for every name, now applies to the servers' tools of that name. **A governor that answers `false` for
+> anything it does not know turns off every tool of your MCP servers.** Check `request.Provenance` first, as below;
+> a governor that answers `null`, `MentorConfirmationChoice.Code` or the code's own values leaves the servers' tools
+> as they were.
+
+```csharp
+public ValueTask<bool?> IsEnabledAsync(MentorActionRequest request, CancellationToken ct)
+    => request.Provenance == MentorActionProvenance.McpServer
+        ? console.IsMcpToolEnabledAsync(request.ProvenanceName!, request.ToolName, ct) // or null: the server's entry
+        : console.IsEnabledAsync(request.SessionId, request.ToolName, ct);
 ```
 
 - `null` leaves the code's word, `false` turns the action off, `true` turns it on, also one the code ships off.
@@ -3192,7 +3276,9 @@ builder.Services.AddMentorActionGovernor<ConsoleGovernor>();
   the answer at that moment. For the confirmation, narrowing takes effect at once and widening from the next
   session: a confirmation added counts from the call, one taken away from the next session, and a call is confirmed
   when the session's answer or the call's asks for it. The description is asked only as a session builds its tools
-  and on every `tools/list`. On `/mentor/chat` the session is the request.
+  and on every `tools/list`. On `/mentor/chat` the session is the request. A tool of an MCP server you consume is
+  asked about as a session builds its tools, at every call and by `EvaluateGateAsync` (with `IsPreview`), never on a
+  `tools/list`: MentorAgent's MCP server does not publish it.
 - There is one per application: a second `AddMentorActionGovernor` throws. It is a singleton; what it needs from the
   conversation's scope it resolves from `MentorActionRequest.Services`.
 - A governor that throws, or does not answer within `ActionPolicyTimeout`, stops the action: it is not offered, and
@@ -3202,14 +3288,26 @@ builder.Services.AddMentorActionGovernor<ConsoleGovernor>();
   one a governor turns on is not added to it, even though a task can then call it. The onboarding tour, built once
   too, suggests no action shipped off. The roles, the confirmation and the description on
   the card, and in `IMentorActionCatalog`, are the code's too.
-- It decides the application's own actions, those `IMentorActionCatalog.GetActions()` lists: not the tools of the MCP
-  servers the application consumes, not an agent source's own, never MentorAgent's.
+- It decides the application's own actions, those `IMentorActionCatalog.GetActions()` lists, and from 1.7.0 the tools
+  of the MCP servers the application consumes (below): not an agent source's own, never MentorAgent's.
+- **The tools of the MCP servers you consume (from 1.7.0).** The governor is asked about each of them as about an
+  action, with `Provenance` `McpServer` and the server's `Name` in `ProvenanceName`: whether it is on, the roles it
+  requires and whether the user confirms it. The code's word is the server's entry in `McpServers`: on, with the roles
+  and the confirmation of its `Tools`, else the server's `RequiresConfirmation`
+  ([Rules for one tool of a server](#rules-for-one-tool-of-a-server--tools)). It is asked as a session builds its
+  tools, at every call and by `EvaluateGateAsync`; `GetDescriptionAsync` is never asked for them, and the description
+  stays the server's. It never offers a tool the server's `AllowedTools` leaves out, the policies still decide after
+  it, and a tool whose confirmation it takes away still counts as one that changes data. When two servers offer one
+  name it is asked about the tool the coordinator keeps, the first server's. Rule `mcp.governed`.
 
 ### Candidates from your services — `AutoMentor`
 
 With `options.AutoMentor`, the public methods of your services become actions without an attribute: **candidates**.
 A candidate starts off and asks for a confirmation, so no model is offered it until an `IMentorActionGovernor` turns
 it on, from an administration console for example.
+
+For a path through the AutoMentor, from turning it on to the graphical actions in Blazor, React and Angular, read the
+guide, [AUTOMENTOR.md](https://github.com/Novior-dev/MentorAgent/blob/main/AUTOMENTOR.md).
 
 ```csharp
 builder.Services.AddMentorAgent(options =>
@@ -3251,8 +3349,8 @@ The rules are the `candidate` area of [ACTION-RULES.md](https://github.com/Novio
 With `options.AutoMentor.Enabled`, MentorAgent also knows the pages of your Blazor application, with no attribute:
 the components that carry `@page`, as the router reads them. It reads them once, the first time they are asked for,
 and keeps them. Structure only: a route template and the component that serves it, never what a page shows.
-These pages are for your application and the console: the model navigates only to the pages with `[MentorPage]`
-(`navigate_to`).
+These pages are for your application and the console. The model navigates only to the pages with `[MentorPage]`
+(`navigate_to`), unless `AutoMentor.NavigateToRoutes` is on (below).
 
 ```csharp
 // The server: its own pages, and those of an assembly the entry assembly does not reference
@@ -3304,8 +3402,54 @@ foreach (var page in catalog.GetPages())
     Console.WriteLine($"{page.Route} ({page.Coverage}): {page.Elements.Count} element(s)");
 ```
 
-The rules are `page.from-routes`, `page.client-routes`, `page.route-shape`, `page.route-limit`, `page.read` and the
-`page.manifest` rules in
+#### Navigating to them — `NavigateToRoutes`
+
+With `options.AutoMentor.NavigateToRoutes` (off by default), a session also offers the model the pages read from the
+routes, besides those with `[MentorPage]`. `navigate_to` reaches them, and they are among the pages of the
+instructions, in the scope the out-of-scope check reads and among the pages the request classifier knows.
+
+```csharp
+builder.Services.AddMentorAgent(options =>
+{
+    options.AutoMentor.Enabled = true;
+    options.AutoMentor.NavigateToRoutes = true;
+    options.AutoMentor.NavigationExclude = ["/Account", "/Admin"];   // replaces the default, /Account
+    options.AutoMentor.NavigationLimit = 40;                          // the default
+});
+```
+
+- **Which pages.** The routes with no parameter, of the host's own components: never a page a WebAssembly client
+  sends, one only the manifest has or one only the users' browsers showed. A page that also has `[MentorPage]` is
+  listed once, with the attribute's name and description. A page read from the routes is named after its component,
+  in words (`OrderList` is "Order list"), with its route, and has no description: give it `[MentorPage]` for one.
+- **Who may open it.** Only the pages the session's user may open, as the router would decide. `[AllowAnonymous]`
+  lets the page in; `[Authorize]`, with its roles and policies, is evaluated for the user; the application's fallback
+  policy is evaluated only for a page with neither `[Authorize]` nor `[AllowAnonymous]`. A policy that is not
+  registered, a handler that throws, or `[Authorize]` with no authorization services leave the page out, and the log
+  says so once, at Debug level (`page.navigate-policy`).
+- **`AutoMentor.NavigationExclude`.** Route prefixes left out, by path segment and whatever their case: `/Account`
+  leaves out `/Account/Login`, not `/Accounts`. The default, `null`, stands for `["/Account"]`, the pages of ASP.NET
+  Core Identity. A list replaces the default, so name `/Account` in it if you still want it left out. From code,
+  `= []` leaves nothing out, `/Account` included. In `appsettings.json` a list replaces the default too, but an empty
+  array (`[]`) reads as no list and the default stays: turn off every exclusion from code.
+- **`AutoMentor.NavigationLimit`.** At most this many pages from the routes, 40 by default, in the ordinal order of
+  their routes. The pages with `[MentorPage]` always come on top and do not count toward the limit. A value of 0
+  or below offers none. When there are more, the log says so once, at Debug level (`page.navigate-limit`). Each
+  page costs the model about ten input tokens per request.
+- **When it is read.** Once for a session, for its user. `NavigateToRoutes` may change while the application runs,
+  and a new session reads it: see
+  [Changing options while the application runs](#changing-options-while-the-application-runs).
+- **Recipes.** A page read from the routes does not call `SignalReady`. After `navigate_to` to one that has recipes,
+  in a Blazor circuit or a MAUI Blazor Hybrid app, the call waits for the app to show it, 2 seconds at most, and
+  logs a warning if it does not: the next request offers that page's recipes. On the hub, SSE and A2A nothing waits:
+  the recipes come with the client's next snapshot.
+- **Static pages.** In an application with interactivity per page, `navigate_to` to a page rendered as static SSR
+  loads it in full, and the widget's circuit ends with the page it leaves. The Identity pages are left out by
+  default; put any other static page in `NavigationExclude`.
+- **The tour.** The onboarding tour does not show the pages read from the routes.
+
+The rules are `page.from-routes`, `page.client-routes`, `page.route-shape`, `page.route-limit`, `page.read`,
+`page.navigate-routes` and the `page.manifest` rules in
 [ACTION-RULES.md](https://github.com/Novior-dev/MentorAgent/blob/main/ACTION-RULES.md).
 
 ### The scan of the pages — `Novior.MentorAgent.Scanner`
@@ -3315,7 +3459,7 @@ the application you are running in the Edge or Chrome already installed, headles
 `mentor-ui-manifest.json`, which the next build embeds. Reference it in Debug only, and register it under `#if DEBUG`:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.6.0" Condition="'$(Configuration)' == 'Debug'" />
+<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.7.0" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
 ```csharp
@@ -3331,7 +3475,10 @@ builder.Services.AddMentorUiScanner(options =>
 
 - **When.** Once the application has started, in `Development` only, in the background: it never stops the
   application, and a page it cannot read is left out, named in the log. Outside `Development` it does nothing. With no
-  Edge or Chrome installed it does not start, and it downloads none.
+  Edge or Chrome installed it does not start, and it downloads none. A page that shows no element yet, such as a
+  WebAssembly app while its runtime downloads, is waited for until one shows or `PageTimeout` ends; one still empty
+  then keeps what the last scan read of it, and the log names it. A page with nothing to act on makes each scan that
+  reads it wait that long.
 - **What it reads.** Each page the host serves, with no user, then as a user of its own with each role of `Roles`.
   Structure only, never a value: what the manifest never lets out stays out, and so does what the page does not show.
   MentorAgent's own chat widget is not part of the page: it is neither read nor clicked. It clicks what opens a tab, a
@@ -3416,17 +3563,21 @@ What this version does not do, and what to know before you use it:
 
 The rules are `page.scan`, `page.scan-development`, `page.scan-browser`, `page.scan-user`, `page.scan-clicks`,
 `page.scan-parameters`, `page.scan-changed`, `page.scan-webview`, `page.scan-tool` and `page.scan-ci` in
-[ACTION-RULES.md](https://github.com/Novior-dev/MentorAgent/blob/main/ACTION-RULES.md).
+[ACTION-RULES.md](https://github.com/Novior-dev/MentorAgent/blob/main/ACTION-RULES.md). Where the scan stands next to
+the observation, for Blazor, React and Angular, is in Part 2 of
+[AUTOMENTOR.md](https://github.com/Novior-dev/MentorAgent/blob/main/AUTOMENTOR.md).
 
 ### What the users' browsers show — `ObservePages`
 
 An application in production often has no manifest, because nobody scanned it. With `AutoMentor.Enabled`, the widget
 then observes the pages your users open, dialogs, tabs and panels included, and `GetPages()` lists what it saw as
 `Observed`: on Blazor Server and MAUI Hybrid in the circuit, from a WebAssembly client through the hub
-(`ReportObservedPage`), where the server's answer stops a client when the observation is off. In WebAssembly the
-observation reaches the server when the widget connects to the hub, usually at the first message; until then it stays
-in the browser, at most 200 messages, the oldest dropped. It is on by default with the AutoMentor, which is off by
-default. If you publish the application, this is what it collects, so that you can tell your users:
+(`ReportObservedPage`), where the server's answer stops a client when the observation is off, and, from 1.7.0, from a
+React, Angular or other front end with the server's `/mentor/agent.js` (Novior.MentorAgent.Server README, «Recipes in
+React, Angular and other front ends»). In WebAssembly the observation reaches the server when the widget connects to
+the hub, usually at the first message; until then it stays in the browser, at most 200 messages, the oldest dropped.
+It is on by default with the AutoMentor, which is off by default. If you publish the application, this is what it
+collects, so that you can tell your users:
 
 - **Structure, never a value.** The tag, role, type and selector of each interactive element, and its label: the
   `aria-label`, the label tied to it or, for a button, a link, a tab or a menu item, its visible text, so a link that
@@ -3440,24 +3591,28 @@ default. If you publish the application, this is what it collects, so that you c
   checks a selector's shape, not what a `data-mentor-id` says: one you fill with a record's id or name sends it.
   Keep record data out of `data-mentor-id`.
 - **Never text that repeats.** The rows of a table are read once per column, with the column's header; a list of
-  links, cards of records or a feed are read once, with no label. A form field (an input, a select or a text area)
-  with an id of its own and a label tied to it (`<label for>`, `aria-labelledby`) keeps its label, inside a structure
-  that repeats too: a list of checkboxes with a `<label for>` each sends every label, which may name a record. The
-  application keeps only a fingerprint of those labels while the element waits for a second user (from 1.6.0,
-  BUG-290), and `GetPages()` never gives them. Leave such a list out with `data-mentor-exclude`, or give its fields
-  an `aria-label` that names no record.
+  links, cards of records or a feed are read once, with no label. Sibling elements that differ only by position, such
+  as the Save and Cancel buttons of a form, are read as one; one with a `data-mentor-id` of its own, found once in the
+  page, is read as itself, with its label (from 1.7.0, BUG-301); that label, which may name a record, is kept only as
+  a fingerprint while it waits for a second user, and `GetPages()` never gives it. A form field (an input, a select
+  or a text area) with an id of its own and a label tied to it (`<label for>`, `aria-labelledby`) keeps its label,
+  inside a structure that repeats too: a list of checkboxes with a `<label for>` each sends every label, which may
+  name a record. The application keeps only a fingerprint of those labels while the element waits for a second user
+  (from 1.6.0, BUG-290), and `GetPages()` never gives them. Leave such a list out with `data-mentor-exclude`, or give
+  its fields an `aria-label` that names no record.
 - **Labels only once several users saw them.** An element counts only once two different users saw it the same, so a
   menu with one user's name never reaches the others. A MAUI Hybrid app, on its user's own device, needs one.
   Without sign-in a user is their connection: two tabs, two connections, or a reload of the page (a new circuit, a
   new connection to the hub) of one anonymous person count as two users, so one person can make an element count by
   reloading. That is the limit of the rule of two users without sign-in.
 - **It stays in the process.** `GetPages()` gives an observed element without its label and its form; the labels stay
-  in the application's memory, a restart forgets them, and two instances do not share them. The log never has a
-  path or a text of the page.
+  in the application's memory, as fingerprints, a restart forgets them, and two instances do not share them. The log
+  never has a path or a text of the page.
 - **Exclude a zone** with `data-mentor-exclude`: nothing inside it is scanned, or sent by the observation.
 - **Turn it off** with `options.AutoMentor.ObservePages = false`. A WebAssembly client cannot read this option: it
   sends its first message, which the server drops, and stops. It does so once each time the application loads, with
-  the AutoMentor off too.
+  the AutoMentor off too. A front end with `/mentor/agent.js` asks the server first (`GetPageObservation`), so it
+  sends nothing (from 1.7.0).
 
 ```csharp
 builder.Services.AddMentorAgent(options =>
@@ -3952,7 +4107,7 @@ options.ClassifierChatClient  = smallDeploymentClient; // where the question goe
 - **Once per turn.** The reply of the second request is not checked again, and the request that reads the tool's result is not told again to call it. The second request is the turn's: with routing on (`StrongChatClient`), the model that served the turn serves it, and nothing is decided again (BUG-245).
 - **Nothing is held back.** The first reply streams as before; the second follows in the same turn, as a message of its own, as the approval rounds of `MentorHitlMode.Native` do. With the history kept by MentorAgent, the instruction is that request's last message, read after the reply it is about — a message of the user, since many chat templates (Mistral and Ministral, Gemma, others served by llama-server or vLLM) refuse a system message that is not the first (BUG-231) — and it is never added to the conversation, so it is not stored or carried into later turns.
 - **With the history kept by the service.** With `UseServiceManagedHistory` (the Responses client) every message of a request is stored in the conversation the service keeps, and the service's responses form a tree. The second request is sent from the response the turn started from, with the user's message again, its pictures and files included, and the instruction in that request's instructions, which the service does not carry to the next response. The model reads the message as if for the first time; the reply it gave first stays on the service, on a branch nobody follows; the conversation goes on from the second request's answer, in the next turn and in a session snapshot taken after the turn. The user reads both replies, as with the history kept by MentorAgent. In such a turn the user's message is sent, and paid for, twice. A second request that fails, or is stopped, leaves the conversation on the first reply. Only a turn of one request is checked there: a turn that called a tool is not, since a branch from its start would leave out what ran, nor is a turn that answers the approval requests a stopped turn left open. With an `IMentorSessionManager` of your own MentorAgent cannot move the conversation to the branch, so the check is not made, and a Warning at startup says so. Up to 1.4.0 the check was never made with this history (BUG-238). For the actions that ask for a confirmation, `RequireActionForChangeRequests` makes the model call the action instead of announcing it.
-- **After a turn that called tools too.** A model can read a record and then write that it took it in charge, without calling the tool that does it. So a turn that called tools is checked as well: the question also names the tools the turn called, and only an action none of them did counts — a reply that reports what they did or returned, or the state of the records they read, is not one. The second request then says that this action did not run, not that nothing ran. A turn that handed the request to a specialist, a team or a remote agent, used a hosted tool, or waits for an approval is not checked: another agent, the provider or the user acted.
+- **After a turn that called tools too.** A model can read a record and then write that it took it in charge, without calling the tool that does it. So a turn that called tools is checked as well: the question also names the tools the turn called, and only an action none of them did counts — a reply that reports what they did or returned, or the state of the records they read, is not one. The second request then says that this action did not run, not that nothing ran. A turn that handed the request to a specialist, a team or a remote agent, used a hosted tool, or waits for an approval is not checked: another agent, the provider or the user acted. A called tool your application declares read-only (`[MentorAction(ReadOnly = true)]`, `IsReadOnlyAction`, or an MCP tool its server marks `readOnlyHint`) is named to the question as one that only read: the state of the records it read (*"2 orders were delivered"*) is a value read, not an action (BUG-264). After a turn that only read, a verdict that names no tool asks for nothing more, and the line in the log says so. The cost: an action invented after reads only with no tool to do it (*"I've archived them"*) gets no second request.
 - **What it costs.** One small call after every reply, while the coordinator has an action of the application to call (your `[MentorAction]` methods, specialists, teams, remote agents or MCP servers): the user's message and the reply, each cut to one line, the names of the tools the model was sent and of those the turn called, and an answer of one or two words. An application with no actions is not checked. Measured on gpt-4.1 over 18 turns that read records, with the question on the main deployment: about 440 tokens a turn (386 to 643: a long reply, such as a list, costs more) and 0.5 to 0.7 s while the provider answered in its usual time; when it slowed down, the check slowed with it, up to 7.6 s. No reply was flagged by mistake. The reply reaches the user before the check: it lengthens the end of the turn, not the wait for the text. The question goes to `ClassifierChatClient`, or to `ChatClient` without one; unlike the other checks on that client, this one is on by default, so a small, fast deployment there is worth configuring. It is bounded by `SafetyCheckTimeout` and asked at temperature 0.
 - **What it cannot see.** It reads the reply, not the application: a reply that says *"done"* after a tool that did something else is not its case. A question that fails, runs out of time or answers anything unreadable leaves the turn as it is. A line at Information in the log gives the verdict of every reply it checks — `ANNOUNCED`, `CLAIMED`, `NONE` or `unreadable`, with the time and the tokens it took — and another says when the second request was made and whether it called a tool. A call to an action of the application the agent was not given in the turn — one that is off, or another agent's — runs nothing, and does not count among the turn's calls. With this option on or off, an `IMentorActionObserver` receives that call's one decision: `Denied`, `not-offered`.
 - **When no model answered.** Your own `IChatClient` may answer a request by itself without calling a model — the assistant turned off, a budget used up. Mark that response with `MentorChatKeys.ModelNotCalled` in its `AdditionalProperties` (and in each streaming update), with the cause as the value, an open string such as `ai_switch` or `budget`. A turn none of whose requests reached a model is not checked, and a line at Debug says so with the cause. A missing or zero `Usage` decides nothing: a model may not report its usage.
@@ -4123,7 +4278,7 @@ at a time.
 
 ## Token & cost dashboard
 
-An **admin-only** view — never shown in the end-user widget — modelled on Azure OpenAI's monitoring page: a **model selector**, **temporal charts** (tokens / requests / latency over time), a **per-model cost table**, plus deflection and top actions. Usage is attributed **per model** — the cheap chat model, the strong routing model, the embedding model and `ClassifierChatClient` (its own row when it is a different deployment) are tracked separately (tokens, requests, latency), so you see exactly where cost goes. Every model call inside a delegated turn is counted: the handoff router, Level-2 specialists, Level-3 team members and agents from an `IMentorAgentSource`. So are MentorAgent's own calls around a reply — the checks, the routing classifier — and, with `WarmUpChatModel`, the warm-up, counted in no session. Supply prices (MentorAgent ships none), then drop the component on a protected page:
+An **admin-only** view — never shown in the end-user widget — modelled on Azure OpenAI's monitoring page: a **model selector**, **temporal charts** (tokens / requests / latency over time), a **per-model cost table**, plus deflection and top actions. Usage is attributed **per model** — the cheap chat model, the strong routing model, the embedding model and `ClassifierChatClient` (its own row when it is a different deployment) are tracked separately (tokens, requests, latency), so you see exactly where cost goes. A model is its id **and** the provider its client names: one deployment name on two providers — the cheap model on one service, the strong on another — is two rows, shown as `gpt-4.1 · openai` in the selector and the table. A client that names no provider shows the id alone, as before 1.7.0. Every model call inside a delegated turn is counted: the handoff router, Level-2 specialists, Level-3 team members and agents from an `IMentorAgentSource`. So are MentorAgent's own calls around a reply — the checks, the routing classifier — and, with `WarmUpChatModel`, the warm-up, counted in no session. Supply prices (MentorAgent ships none), then drop the component on a protected page:
 
 ```csharp
 options.ModelPricing = new Dictionary<string, ModelPrice>(StringComparer.OrdinalIgnoreCase)
@@ -4141,7 +4296,7 @@ options.ModelPricing = new Dictionary<string, ModelPrice>(StringComparer.Ordinal
 <MentorDashboard Currency="$" />
 ```
 
-Cost is shown only for models present in `ModelPricing`; otherwise tokens are shown with cost “n/d”. **Key `ModelPricing` by the model id the dashboard reports** — for Azure OpenAI that is your *deployment* name, not the base model name. Charts are inline SVG (no JS, no external libraries), so they render on Blazor Server and WASM without scripts, and are theme-aware; the dashboard renders no `style` attribute, so it works under `default-src 'self'` (see [Fonts and Content-Security-Policy](#fonts-and-content-security-policy)). Time-series buckets are hourly and kept for `MetricsRetention` (default 7 days). Headless clients read the same data from `IMentorMetrics.GetSnapshot()` (or, in [Novior.MentorAgent.Server](https://www.nuget.org/packages/Novior.MentorAgent.Server), the `GET /mentor/admin/metrics` endpoint) — the snapshot carries the per-model breakdown and series, so the WASM dashboard is identical.
+Cost is shown only for models present in `ModelPricing`; otherwise tokens are shown with cost “n/d”. **Key `ModelPricing` by the model id the dashboard reports** — for Azure OpenAI that is your *deployment* name, not the base model name. Two rows of one id on two providers share its price: `ModelPricing` has no provider. Charts are inline SVG (no JS, no external libraries), so they render on Blazor Server and WASM without scripts, and are theme-aware; the dashboard renders no `style` attribute, so it works under `default-src 'self'` (see [Fonts and Content-Security-Policy](#fonts-and-content-security-policy)). Time-series buckets are hourly and kept for `MetricsRetention` (default 7 days). Headless clients read the same data from `IMentorMetrics.GetSnapshot()` (or, in [Novior.MentorAgent.Server](https://www.nuget.org/packages/Novior.MentorAgent.Server), the `GET /mentor/admin/metrics` endpoint) — the snapshot carries the per-model breakdown and series, so the WASM dashboard is identical.
 
 The dashboard is **localized** like the rest of the UI (10 languages, English fallback). On Blazor Server it resolves `MentorLocalizer` from DI and follows `options.Language` automatically — nothing to pass. In WASM there is no MentorAgent DI, so set the language explicitly:
 
@@ -4265,11 +4420,12 @@ foreach (var m in s.Models)
 ```
 
 
-**`MentorModelUsage`** — one row per model, and the reason the dashboard has a model selector:
+**`MentorModelUsage`** — one row per model and provider, and the reason the dashboard has a model selector:
 
 | Member | Type | Meaning |
 |---|---|---|
 | `ModelId` | `string` | The id the provider reported, folded onto your configured model |
+| `Provider` | `string?` | From 1.7.0, the provider the serving client names (`ChatClientMetadata.ProviderName`, `EmbeddingGeneratorMetadata.ProviderName`), or `null`. One `ModelId` is two rows only when two clients report it with two providers; a call whose client names none counts in the row of the configured model with that id. The OpenAI client names `openai` for OpenAI and Azure OpenAI alike |
 | `Kind` | `MentorModelKind` | `Cheap`, `Strong`, `Embedding` or `Other` |
 | `InputTokens` / `OutputTokens` / `TotalTokens` | `long` | This model's tokens |
 | `RequestCount` | `long` | Calls served by this model |
@@ -4290,7 +4446,7 @@ foreach (var m in s.Models)
 Route each turn to a **cheap** model for simple messages and a **strong** model for complex ones — a real cost lever. `ChatClient` is the cheap default; set a strong client and pick a **routing strategy**. Routing is active only when `StrongChatClient` is set.
 
 ```csharp
-// options.ChatClient stays the cheap default (e.g. gpt-4o-mini)
+// options.ChatClient stays the cheap default (e.g. gpt-4.1-mini)
 options.StrongChatClient = new AzureOpenAIClient(endpoint, credential)
     .GetChatClient("gpt-4o").AsIChatClient();                     // strong (escalation)
 
@@ -4347,7 +4503,7 @@ options.RoutingComplexExemplars =
 // the routing decision off your main deployment's rate limit.
 options.RoutingStrategy       = MentorRoutingStrategy.Classifier;
 options.RoutingClassifierClient = new AzureOpenAIClient(endpoint, credential)
-    .GetChatClient("gpt-4o-mini-router").AsIChatClient();
+    .GetChatClient("gpt-4.1-mini-router").AsIChatClient();
 
 // The same argument, for the decisions MentorAgent makes on its own behalf: the input safety
 // check, the output safety check, the hosted-tool scope check and the post-turn fact extraction. They send a few hundred
@@ -4789,7 +4945,7 @@ await orchestrator.SendMessageAsync("What's wrong in this screenshot?", [
 
 `MentorAttachment` carries exactly one source — `DataBase64` (inline) **or** `Url` (remote) — and converts itself to the right AF content type. An **image-only turn** (empty text) is valid.
 
-Attachments are honoured only when `EnableImageInput` is on. With it off they are ignored and the turn goes out as text. An attachment that fails validation is dropped with no error to the caller, and the rest of the turn is still sent. That covers a type not in `AllowedImageTypes` and inline data over `MaxImageBytes` (both logged as a warning), and anything past `MaxImagesPerMessage` (dropped without a log line). An image-only turn whose images are all rejected therefore reaches the model as an empty message. Only inline data can be size-checked: a `Url` attachment is checked against its declared `MimeType` alone.
+Attachments are honoured only when `EnableImageInput` is on. With it off they are ignored and the turn goes out as text. An attachment that fails validation is dropped with no error to the caller, and the rest of the turn is still sent. That covers a type not in `AllowedImageTypes` and inline data over `MaxImageBytes` (both logged as a warning), and anything past `MaxImagesPerMessage` (dropped without a log line). An image-only turn whose images are all rejected therefore reaches the model as an empty message. Only inline data can be size-checked: a `Url` attachment is checked against its declared `MimeType` and, from 1.7.0, the length of its URL — an attachment whose URL is longer than 8,192 characters is dropped with a warning that gives the length, never the URL (BUG-303).
 
 ### Transport
 
@@ -5385,7 +5541,7 @@ builder.Services.AddMentorAgent(options =>
     // that REPLACES the model call with your own decision.
     options.HostedToolDomainCheck = true;
     options.ClassifierChatClient  = new AzureOpenAIClient(endpoint, credential)
-        .GetChatClient("gpt-4o-mini").AsIChatClient();
+        .GetChatClient("gpt-4.1-mini").AsIChatClient();
 });
 ```
 
@@ -5423,6 +5579,33 @@ turn already running may still read the value from before. `MentorRuntimeOptions
 each with `MentorOptionReadAt.Turn` or `MentorOptionReadAt.Session`; `MentorRuntimeOptions.IsChangeable(name)`
 answers for one.
 
+From 1.7.0, `MentorRuntimeOptions.ChangeableOptions` gives the same options as a list of `MentorRuntimeOption`, in the
+order `MentorOptions` declares them, for whoever may only tighten what the application's code set — a console, an
+administration page: `Name`, `ReadAt`, `Narrowing` — which way a value narrows what MentorAgent does — and
+`ValueType`, the type of the value. A value is narrower than the code's, or equal, when it goes that way:
+
+| `MentorOptionNarrowing` | The narrower value |
+|---|---|
+| `TrueIsNarrower` | `true`: a check that is on |
+| `FalseIsNarrower` | `false`: a feature that is off |
+| `LowerIsNarrower` | the lower number |
+| `HigherIsNarrower` | the higher number |
+| `LowerIsNarrowerZeroIsUnlimited` | the lower number or duration, but zero or a negative value is no limit, and so the widest |
+| `None` | none: the option is not a limit, and `NoNarrowingReason` says why |
+
+`ValueType` tells two options with the same way apart, such as a count and a duration. What a value below the least
+does, and the units, are the option's own: the table below and the option's documentation say them.
+
+```csharp
+// A console that may only tighten: refuse a switch that widens what the code set.
+static bool Tightens(MentorRuntimeOption option, bool fromCode, bool wanted) => option.Narrowing switch
+{
+    MentorOptionNarrowing.TrueIsNarrower => wanted || !fromCode,   // it may turn a check on, never off
+    MentorOptionNarrowing.FalseIsNarrower => !wanted || fromCode,  // it may turn a feature off, never on
+    _ => wanted == fromCode,                                       // the other ways compare numbers (ValueType)
+};
+```
+
 ```csharp
 // An admin page that turns on the safety check without a restart.
 public sealed class SafetySwitch(IOptions<MentorOptions> options)
@@ -5435,24 +5618,25 @@ public sealed class SafetySwitch(IOptions<MentorOptions> options)
 }
 ```
 
-| Option | Applies | What a change does |
-|---|---|---|
-| `Language` | Turn | The language of the next turn of every session, and the widget's texts |
-| `RateLimitPerUser` | Turn | The limit the next message is counted against; 0 turns it off |
-| `RateLimitWindowSecs` | Turn | The window the next message is counted in |
-| `ConfirmationMessage` | Turn | The text of the next confirmation banner |
-| `ConfirmationTimeout` | Turn | The deadline of the next confirmation |
-| `ActionPolicyTimeout` | Turn | The deadline of the next question to a policy or to the governor |
-| `EnableActionFeedback` | Turn | Whether the next action shows the bar of the running action |
-| `EnableGenerativeCards` | Turn | Whether the next card-shaped result becomes a card |
-| `EnableSafetyCheck` | Turn | Whether the next message is checked |
-| `CheckAnnouncedActions` | Turn | Whether the next reply is checked for an action it announced or reported as done that no tool of the turn did |
-| `MentorshipLevel` | Session | The behaviour block of a new session's instructions |
-| `ProactiveNextSteps` | Session | Whether a new session's Proactive level closes with next steps |
-| `EnableRichResponses` | Session | Whether a new session's instructions carry the formatting block |
-| `RefuseOutOfScope` | Session | Whether a new session refuses the messages outside the application's scope |
-| `ToolFilterMaxTools` | Session | The most tools a new session's filter sends |
-| `MaxSessionMessages` | Session | The history budget of a new session |
+| Option | Applies | What a change does | Narrower |
+|---|---|---|---|
+| `Language` | Turn | The language of the next turn of every session, and the widget's texts | `None` |
+| `RateLimitPerUser` | Turn | The limit the next message is counted against; 0 turns it off | `LowerIsNarrowerZeroIsUnlimited` |
+| `RateLimitWindowSecs` | Turn | The window the next message is counted in; 0 or less starts it again with every message, so nothing is refused | `HigherIsNarrower` |
+| `ConfirmationMessage` | Turn | The text of the next confirmation banner | `None` |
+| `ConfirmationTimeout` | Turn | The deadline of the next confirmation | `LowerIsNarrowerZeroIsUnlimited` |
+| `ActionPolicyTimeout` | Turn | The deadline of the next question to a policy or to the governor | `None` |
+| `EnableActionFeedback` | Turn | Whether the next action shows the bar of the running action | `None` |
+| `EnableGenerativeCards` | Turn | Whether the next card-shaped result becomes a card | `FalseIsNarrower` |
+| `EnableSafetyCheck` | Turn | Whether the next message is checked | `TrueIsNarrower` |
+| `CheckAnnouncedActions` | Turn | Whether the next reply is checked for an action it announced or reported as done that no tool of the turn did | `TrueIsNarrower` |
+| `MentorshipLevel` | Session | The behaviour block of a new session's instructions | `None` |
+| `ProactiveNextSteps` | Session | Whether a new session's Proactive level closes with next steps | `FalseIsNarrower` |
+| `EnableRichResponses` | Session | Whether a new session's instructions carry the formatting block | `None` |
+| `RefuseOutOfScope` | Session | Whether a new session refuses the messages outside the application's scope | `TrueIsNarrower` |
+| `ToolFilterMaxTools` | Session | The most tools a new session's filter sends; below 1 counts as 1 | `LowerIsNarrower` |
+| `MaxSessionMessages` | Session | The history budget of a new session | `LowerIsNarrowerZeroIsUnlimited` |
+| `AutoMentor.NavigateToRoutes` | Session | Whether a new session offers the pages read from the routes, besides those with [MentorPage] | `FalseIsNarrower` |
 
 Every other option is read before the application starts: one may happen to work when changed later, but
 nothing promises it. `RequireConfirmation` is not in the table, because the MCP server decides at start-up which
@@ -5661,7 +5845,7 @@ asking for its language, and a Warning is logged.
 | Property | Type | Default | Description |
 |---|---|---|---|
 | `EnableToolFiltering` | `bool` | `false` | Send only the tools semantically relevant to the message. **Requires `EmbeddingGenerator`**; without it, all tools are sent |
-| `ToolFilterMaxTools` | `int` | `12` | Max matched business tools to send (core tools always kept on top) |
+| `ToolFilterMaxTools` | `int` | `12` | Max matched business tools to send (core tools always kept on top). Below 1 counts as 1 |
 | `RequireLookupForRecordQuestions` | `bool` | `false` | Opt-in. When a classifier says a message asks for a value of your records, the first model call must call a declared read-only action (or hand over to a specialist): with semantic tool filtering, one the filter selected; without it, any declared read the user may run. One classifier call per turn whose selection holds a read — without the filter, nearly every turn. Needs declared reads. Needs a provider that honours `tool_choice: "required"`: Ollama ignores it, and a Warning says so. See [Semantic tool filtering](#semantic-tool-filtering) |
 | `RequireActionForChangeRequests` | `bool` | `false` | Opt-in. When a classifier says a message asks to carry out one of your confirmation-gated actions and gives every input it needs, the first model call must call one of those actions the filter selected and the user may run (or hand over to a specialist), so the banner comes first; when it asks for a page, `navigate_to`. A request that leaves an input out is not forced. One classifier call per turn, shared with `RequireLookupForRecordQuestions`. Unlike that option, needs `EnableToolFiltering` and an `EmbeddingGenerator`, and `RequireConfirmation` for actions. Needs a provider that honours `tool_choice: "required"`: Ollama ignores it, and a Warning says so. See [Semantic tool filtering](#semantic-tool-filtering) |
 | `CheckAnnouncedActions` | `bool` | `true` | After a turn of the coordinator, asks a model whether its reply announces an action or reports one as done that no tool of the turn did — not after a delegation, a hosted tool or an approval, nor when no request reached a model (`MentorChatKeys.ModelNotCalled`); if so, one more request in the same turn, with the same tools, told to call the tool now or to say it was not done. Never a required call, once per turn. The question goes to `ClassifierChatClient`, or to `ChatClient` without one. Path A. With `UseServiceManagedHistory`, only a turn of one request is checked, and the second request is sent from the response the turn started from (BUG-238); no effect there with an `IMentorSessionManager` of your own (a Warning at startup says so), nor with a pre-built `Agent`. Read at every turn. BUG-220. See [Token & cost optimization](#token--cost-optimization) |
@@ -5719,7 +5903,7 @@ asking for its language, and a Warning is logged.
 | `WarmUpChatModel` | `bool` | `false` | With `WarmUpAtStartup`, one minimal request to the chat model (`ChatClient`, and `StrongChatClient` when set) once the coordinator is built, so the first turn does not pay for the connection, the provider's empty prompt cache or a local model still loading. At most 16 output tokens; it goes straight to the provider's client, so no history, memory, safety check or turn; the request is counted on the dashboard under its model (from 1.5.0), in no session, and reaches the action observers as a `WarmUp` call. **Every start costs one request per client.** A failure is a warning. Without `WarmUpAtStartup` it does nothing and a warning says so; with a pre-built `Agent` (Path B) it calls nothing |
 | `MaxMessageLength` | `int` | `4000` | Max message length in characters (0 = unlimited) |
 | `RateLimitPerUser` | `int` | `0` | Max messages per user per window (0 = disabled). A signed-in user is counted by `ClaimTypes.NameIdentifier`, else `sub`, `oid` or the name; a signed-out visitor according to `AnonymousIdentity`: per session by default, or one global `"anonymous"` counter shared by every visitor with `MentorAnonymousIdentity.Shared`. MCP `tools/call` has its own allowance with the same limit, per `NameIdentifier`, `sub` or `oid`; a caller with none is counted by remote address when `IHttpContextAccessor` is registered, otherwise all such callers share one |
-| `RateLimitWindowSecs` | `int` | `60` | Rate limiting window in seconds |
+| `RateLimitWindowSecs` | `int` | `60` | Rate limiting window in seconds. 0 or less: the window starts again with every message, so the limit refuses nothing |
 | `RequireConfirmation` | `bool` | `true` | On/off for the confirmation dialogs of your actions, MCP-client servers and `RequiresApproval`. A hosted MCP server's approvals (`RequireApproval`, `AlwaysRequireApprovalTools`) still show the banner |
 | `RequireConfirmationForWrites` | `bool` | `true` | A `[MentorAction]` declaring neither `ReadOnly = true` nor `RequiresConfirmation` asks for confirmation, and is therefore withheld from `/mcp` and the A2A card. Covers `[MentorAction]` methods only: `[Description]`-only methods ask nothing, as before. `false` = the rc.14 behaviour. See [Confirmation dialogs](#confirmation-dialogs) |
 | `HitlMode` | `MentorHitlMode` | `Blocking` | How approval is implemented: `Blocking` (MentorAgent's own flow, one streamed run) or `Native` (AF `ApprovalRequiredAIFunction`, for interop; the same model calls, one more agent run per round of confirmations). Same banner and same client protocol either way — see [Human-in-the-loop tool approval](#human-in-the-loop-tool-approval). A later call of a model response with an id the response or the conversation already holds gets the next free `<id>_n` before the function-invoking client sees it, so two calls of one id no longer break the conversation (BUG-225). Two turns in a row that fail the same way while closing the requests left open log an error that suggests a new conversation (`ResetSessionAsync`) |
@@ -5917,9 +6101,11 @@ same event and take the same reply.
 | Audit of the gate's decisions | Implement `IMentorActionObserver`, register with `AddMentorActionObserver<T>()` — see [Auditing the gate's decisions](#auditing-the-gates-decisions--imentoractionobserver) |
 | Who confirmed an action, from its own code | `MentorActionConfirmation.Current` — see [Confirmation dialogs](#confirmation-dialogs) |
 | Who may use an action, and whether a call may run, in your own code | Implement `IMentorActionPolicy`, register with `AddMentorActionPolicy<T>()` — see [Deciding before an action runs](#deciding-before-an-action-runs--imentoractionpolicy) |
-| Turn actions on and off, set the roles they require, whether they are confirmed and the description the model reads, from outside the code, per session | Ship them with `[MentorAction(Enabled = false)]` and implement `IMentorActionGovernor` (`IsEnabledAsync`, `GetRequiredRolesAsync`, `GetConfirmationAsync`, `GetDescriptionAsync`), registered with `AddMentorActionGovernor<T>()` — see [Governing actions from outside the code](#governing-actions-from-outside-the-code--imentoractiongovernor) |
+| Turn actions on and off, set the roles they require, whether they are confirmed and the description the model reads, from outside the code, per session, for your actions and (from 1.7.0) the tools of the MCP servers you consume | Ship them with `[MentorAction(Enabled = false)]` and implement `IMentorActionGovernor` (`IsEnabledAsync`, `GetRequiredRolesAsync`, `GetConfirmationAsync`, `GetDescriptionAsync`), registered with `AddMentorActionGovernor<T>()` — see [Governing actions from outside the code](#governing-actions-from-outside-the-code--imentoractiongovernor) |
 | The application's actions as MentorAgent sees them | Resolve `IMentorActionCatalog`, registered by `AddMentorAgent()` — see [Deciding before an action runs](#deciding-before-an-action-runs--imentoractionpolicy) |
 | The tools of the MCP servers you consume, with their roles and confirmations | `IMentorActionCatalog.GetMcpTools()`; the rules in `MentorMcpServer.Tools` — see [Rules for one tool of a server](#rules-for-one-tool-of-a-server--tools) |
+| What the gate would offer a user, action by action and why, without running anything (from 1.7.0) | `IMentorActionCatalog.EvaluateGateAsync(MentorGateQuery)` — see [Deciding before an action runs](#deciding-before-an-action-runs--imentoractionpolicy) |
+| Which options may change while the application runs, and which way each value narrows | `MentorRuntimeOptions.ChangeableOptions` (from 1.7.0) — see [Changing options while the application runs](#changing-options-while-the-application-runs) |
 | Custom card rendering | `<ChatWidget><CardTemplate>` , or `OnCardsReady` for full control |
 | Custom onboarding tour | Implement `IMentorTour`, register before `AddMentorAgent()` |
 | Custom metrics persistence | Implement `IMentorMetricsStore`, register before `AddMentorAgent()` |
@@ -5958,7 +6144,10 @@ same event and take the same reply.
 | ModelContextProtocol | 2.4.1 (the MCP client) |
 | System.ClientModel | 1.10.0 |
 
-No AI provider SDK: the host adds its own — see [Provider package versions](#provider-package-versions).
+No AI provider SDK: the host adds its own — see [Provider package versions](#provider-package-versions). From 1.6.0
+the clients checked with MentorAgent include the `IChatClient` of `Anthropic` 13.3.0 and of `Google.GenAI` 1.27.0
+(Gemini), and the OpenAI client of `Microsoft.Extensions.AI.OpenAI` 11.0.1 on Mistral's endpoint: see
+[AI providers](#ai-providers).
 
 The MCP and A2A **servers** are in `Novior.MentorAgent.Server`, with `ModelContextProtocol.AspNetCore` 2.4.1 and
 `A2A.AspNetCore` 1.0.0-preview4. Up to 1.0.0-rc.14 `MentorAgent` referenced
@@ -6113,12 +6302,15 @@ Blazor Server already needs affinity for its circuits; a Blazor Server host that
 - **Confirmations and Stop on another instance.** `POST /mentor/approve` and `POST /mentor/cancel` answer 404 there,
   for a hub connection and for a `/mentor/chat` stream alike, and the turn goes on on its own instance. A
   confirmation then waits until `ConfirmationTimeout` — with no limit by default — a Stop, or the end of its
-  connection: set `ConfirmationTimeout` where an answer can be lost this way.
+  connection: set `ConfirmationTimeout` where an answer can be lost this way. The action never runs on another
+  instance, and an instance that stops takes its waiting turns with it: their actions do not run.
 - **A conversation that moves.** A SignalR reconnection is a new connection, with an empty history, on any instance,
   the same one included, unless the client restores its snapshot with `/mentor/session`. The snapshot opens on any
   instance that shares the Data Protection keys.
 - **MCP server.** The SDK's stateful transport keeps each `Mcp-Session-Id` in the memory of the process; the MCP
-  specification answers a session it does not know with 404.
+  specification answers a session it does not know with 404. MentorAgent asks the SDK for that stateful transport, so
+  that `Mcp-Session-Id`, GET and DELETE work as they did with the 1.x SDK; the SDK's stateless mode, its default since
+  2.0, is not offered today.
 - **A2A.** The A2A SDK keeps the tasks in memory: `GetTask` and `CancelTask` on another instance do not find them. A
   shared `ITaskStore` would not be enough for `CancelTask`, since only the instance that runs a turn can stop it. A
   MentorAgent caller that asks with `returnImmediately` reads its task with `GetTask`, so the peer needs affinity too.
@@ -6126,6 +6318,10 @@ Blazor Server already needs affinity for its circuits; a Blazor Server host that
   dashboard's metrics — with an `IMentorMetricsStore` each instance saves its own whole snapshot, so on a shared store
   the last write wins, it is not a sum; the generated tour, one model call per instance; the embedding and A2A card
   caches; the connections to MCP servers and remote agents.
+- **Recipes and observed pages.** A recipe that three signed-in users found broken is turned off on the instance
+  where they found it; the other instances keep offering it until three of their own users find it so. An element the
+  widget observed becomes part of its page only once two users on the same instance saw it alike, and the actions a
+  page declares are listed by each instance as it sees the page.
 - **Memory.** The default `InMemoryMentorMemoryStore` is per process: a fact remembered on one instance is not on the
   others. Register a shared `IMentorMemoryStore` (see
   [`InMemoryMentorMemoryStore`](#inmemorymentormemorystore--production-limitations)).
@@ -6221,16 +6417,18 @@ conversation belongs to another organization. Reload the page to start a new one
 ## Versioning and support
 
 - **One version for the family.** Novior.MentorAgent, Novior.MentorAgent.Abstractions,
-  Novior.MentorAgent.Blazor, Novior.MentorAgent.Server and Novior.MentorAgent.Declarative are released
-  together with one version number, and each one requires the others at exactly that version. Upgrade them
-  together.
+  Novior.MentorAgent.Blazor, Novior.MentorAgent.Server, Novior.MentorAgent.Declarative,
+  Novior.MentorAgent.Scanner and the `novior-mentor` tool, Novior.MentorAgent.Cli, are released together with one
+  version number, and each package that uses another requires it at exactly that version. Upgrade them together.
 - **Semantic Versioning 2.0.0, from 1.0.0.** A breaking change to the public contract ships only in a new
   major version. Minor versions add features; patch versions only fix defects of the latest minor version (see
   *Support*).
 - **What the contract is:** the public C# API of the seven packages; the hub methods, hub events, SSE
   frames and HTTP endpoints documented in the Novior.MentorAgent.Server README; the names of the tools the
   library itself gives the model (`route_to_specialist`, `navigate_to`, `load_skill` and the others this
-  README documents); and the documented configuration keys.
+  README documents); and the documented configuration keys. A minor version may still change how a documented
+  extension point is called, when a feature needs it — as 1.7.0 asks an `IMentorActionGovernor` about the tools of
+  the MCP servers too: the change is marked **Breaking** in the CHANGELOG, with what to check before upgrading.
 - **What it is not:** what the model says or which tool it chooses on a given turn, the wording of the
   prompts the library builds, and log messages. The `Novior.MentorAgent` log category prefix is stable; the
   text after it is not.

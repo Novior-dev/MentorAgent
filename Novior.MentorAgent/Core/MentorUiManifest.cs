@@ -183,14 +183,33 @@ internal static class MentorUiManifest
     /// <c>&gt;</c>. A list of what is allowed, not of what is not: an id, a class, a name, a test id, an aria-label, a
     /// title, any other attribute or pseudo-class may be a record's, and one left off a list of exclusions would pass.
     /// </summary>
-    internal static bool IsObservedSelector(string? selector)
-        => selector is { Length: > 0 and <= MaxSelectorLength } && ObservedSelector.IsMatch(selector);
+    internal static bool IsObservedSelector(string? selector) => IsObservedSelector(selector, ObservedSelector);
+
+    /// <summary>
+    /// The check of <see cref="IsObservedSelector(string)"/> with its pattern given, for the tests. BUG-302: a match that
+    /// runs out of time, its thread held up on a busy machine, is a selector not kept, never an exception out of the
+    /// observation.
+    /// </summary>
+    internal static bool IsObservedSelector(string? selector, Regex pattern)
+    {
+        if (selector is not { Length: > 0 and <= MaxSelectorLength }) return false;
+        try
+        {
+            return pattern.IsMatch(selector);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
 
     private const string ObservedStep =
         """[a-z][a-z0-9-]*(?::nth-(?:of-type|child)\([1-9][0-9]{0,3}\)|\[data-mentor-id="(?:[^"\\\r\n]|\\[^\r\n])+"\])?""";
 
-    private static readonly Regex ObservedSelector = new(
-        "^" + ObservedStep + "(?: > " + ObservedStep + ")*$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    // BUG-302 — no backtracking: the time is linear in the selector. The timeout stays for a thread held up past it.
+    internal static readonly Regex ObservedSelector = new(
+        "^" + ObservedStep + "(?: > " + ObservedStep + ")*$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
 
     /// <summary>
     /// Story 1636 — an element a scan read, as the manifest keeps it: <see langword="null"/> when MentorAgent never lets

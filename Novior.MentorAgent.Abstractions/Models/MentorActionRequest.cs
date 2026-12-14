@@ -47,7 +47,10 @@ public sealed record MentorActionRequest
     /// <summary>The name of the agent that asks for the action, when it has one.</summary>
     public string? AgentName { get; init; }
 
-    /// <summary>The session's opaque id, as on <see cref="MentorActionDecision.SessionId"/>.</summary>
+    /// <summary>
+    /// The session's opaque id, as on <see cref="MentorActionDecision.SessionId"/>; <see langword="null"/> in an
+    /// evaluation of the gate (<see cref="IsPreview"/>), which has no session.
+    /// </summary>
     public string? SessionId { get; init; }
 
     /// <summary>The turn's opaque id, as on <see cref="MentorActionDecision.TurnId"/>; <see langword="null"/> on the MCP server.</summary>
@@ -75,6 +78,11 @@ public sealed record MentorActionRequest
     /// application does not provide itself. Every request MentorAgent makes says it;
     /// <see cref="MentorActionProvenance.Unknown"/>, the default of a request built by hand, is to be treated as not
     /// trusted, and so is a value added in a later version.
+    /// <para>
+    /// The <c>IMentorActionGovernor</c> is asked about the tools of the MCP servers the application consumes too, with
+    /// <see cref="MentorActionProvenance.McpServer"/>: a governor that decides by the tool's name alone checks this first,
+    /// or its answer for a name reaches a server's tool of that name.
+    /// </para>
     /// </summary>
     public MentorActionProvenance Provenance { get; init; }
 
@@ -96,6 +104,16 @@ public sealed record MentorActionRequest
     /// <c>IMentorActionGovernor</c>'s answer when it gives one; a question to the governor itself carries the code's.
     /// </summary>
     public bool RequiresConfirmation { get; init; }
+
+    /// <summary>
+    /// Whether nothing will run: the question comes from an evaluation of the gate
+    /// (<see cref="Interfaces.IMentorActionCatalog.EvaluateGateAsync"/>), which asks what would be offered to a user
+    /// without a turn, a session or a call. Always at <see cref="MentorActionStage.Offer"/>, with no
+    /// <see cref="SessionId"/> and no <see cref="TurnId"/>. Answer it as for a real offer, so the evaluation says what the
+    /// gate would do, but with no effect of its own: a governor or a policy that receives it counts nothing towards a
+    /// limit, writes no audit entry and sends no notification. MentorAgent cannot check that; it only says so.
+    /// </summary>
+    public bool IsPreview { get; init; }
 
     /// <summary>
     /// The services of the conversation's scope — the circuit, the hub connection, the request, the A2A task; on the

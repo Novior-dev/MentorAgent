@@ -30,6 +30,10 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
     /// <summary>The inner client's own deployment, read once, for responses that name no model.</summary>
     private string? _deploymentId;
 
+    /// <summary>The inner client's own provider, read once, for calls no router marked (story 2183).</summary>
+    private string? _provider;
+    private bool _providerRead;
+
     /// <summary>Story 1289 — who the calls are attributed to, and the observers they go to; none outside a session.</summary>
     private readonly ModelCallReporter? _reporter;
     private readonly ModelCallAttribution? _attribution;
@@ -70,7 +74,10 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
 
         var inTok  = response.Usage?.InputTokenCount  ?? 0;
         var outTok = response.Usage?.OutputTokenCount ?? 0;
-        var modelId = Record(response.ModelId, inTok, outTok, sw.Elapsed.TotalMilliseconds, ttfbMs: null);
+        var properties = response.AdditionalProperties;
+        var routed = TakeServedProvider(ref properties, out var provider);
+        response.AdditionalProperties = properties;
+        var modelId = Record(response.ModelId, routed ? provider : OwnProvider(), inTok, outTok, sw.Elapsed.TotalMilliseconds, ttfbMs: null);
         Report(start, MentorModelCallOutcome.Completed, modelId, inTok, outTok,
             response.Usage?.CachedInputTokenCount, response.Usage?.ReasoningTokenCount, usageMeasured: true, sw.Elapsed);
         return response;
@@ -87,6 +94,8 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
         long inTok = 0, outTok = 0;
         long? cached = null, reasoning = null;
         string? modelId = null;
+        string? provider = null;
+        var routed = false;
         var sawUsage = false;
         var started = false;
         // A reader that stops reading leaves this as it is: the call was stopped.
@@ -125,6 +134,18 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
                 // would keep it for the whole stream.
                 if (string.IsNullOrEmpty(modelId)) modelId = update.ModelId;
 
+                // The router marks the first update with the provider that served: taken off every update that has it.
+                if (update.AdditionalProperties is not null)
+                {
+                    var properties = update.AdditionalProperties;
+                    if (TakeServedProvider(ref properties, out var served) && !routed)
+                    {
+                        provider = served;
+                        routed = true;
+                    }
+                    update.AdditionalProperties = properties;
+                }
+
                 // Providers emit token usage as a UsageContent in the stream (usually the last update).
                 foreach (var content in update.Contents)
                     if (content is UsageContent uc)
@@ -150,7 +171,7 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
                 // No usage chunk means the counts are unknown, not zero. They are deliberately left
                 // out of the totals and the call is disclosed as unmeasured instead; guessing would
                 // understate every per-request average, which is the failure this was found by.
-                modelId = Record(modelId, sawUsage ? inTok : 0, sawUsage ? outTok : 0,
+                modelId = Record(modelId, routed ? provider : OwnProvider(), sawUsage ? inTok : 0, sawUsage ? outTok : 0,
                        sw.Elapsed.TotalMilliseconds, ttfb, usageMeasured: sawUsage);
             }
 
@@ -178,9 +199,37 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
         }
     }
 
+    /// <summary>
+    /// Takes the router's mark of the provider that served out of <paramref name="properties"/> (story 2183), so it does not
+    /// reach the application, and leaves <see langword="null"/> where only the mark was. <see langword="true"/> when there
+    /// was a mark, even one with no name: then the router served, and the inner client's own provider, the cheap model's,
+    /// is not the one to count.
+    /// </summary>
+    private static bool TakeServedProvider(ref AdditionalPropertiesDictionary? properties, out string? provider)
+    {
+        provider = null;
+        if (properties is null || !properties.TryGetValue(RoutingChatClient.ServedProviderKey, out var value)) return false;
+
+        properties.Remove(RoutingChatClient.ServedProviderKey);
+        if (properties.Count == 0) properties = null;
+        provider = value as string;
+        return true;
+    }
+
+    /// <summary>The provider the inner client names, for a call no router served (story 2183).</summary>
+    private string? OwnProvider()
+    {
+        if (!_providerRead)
+        {
+            _provider = InnerClient.GetService<ChatClientMetadata>()?.ProviderName;
+            _providerRead = true;
+        }
+        return _provider;
+    }
+
     /// <returns>The model id recorded.</returns>
     private string? Record(
-        string? modelId, long inTok, long outTok, double latencyMs, double? ttfbMs,
+        string? modelId, string? provider, long inTok, long outTok, double latencyMs, double? ttfbMs,
         bool usageMeasured = true)
     {
         // The provider's own answer wins. When it gives none — Azure often does not — the client
@@ -191,7 +240,7 @@ internal sealed class TokenUsageChatClient : DelegatingChatClient
             modelId = _deploymentId ??= InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
 
         // Per-model attribution + latency for the dashboard; this also updates the global token totals.
-        _metrics.RecordModelUsage(modelId, inTok, outTok, latencyMs, ttfbMs, usageMeasured);
+        _metrics.RecordModelUsage(modelId, provider, inTok, outTok, latencyMs, ttfbMs, usageMeasured);
         _session?.Record(inTok, outTok);
 
         _logger.LogInformation(

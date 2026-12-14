@@ -12,6 +12,8 @@
 // without the positions among its siblings, is found twice or more is read once, with no label and no options. A field
 // with a label tied to it (<label for>, aria-labelledby) and an id of its own is the exception, as in a form whose
 // fields share a wrapper: it keeps its label, and the application keeps it only once two users saw it the same.
+// BUG-301: so is an element with a data-mentor-id of its own, found once in the page, as the Save and Cancel of a form,
+// which share their place: the developer named it, and its selector is that name.
 export function read(options) {
   const observe = !!(options && options.observe);
   const WIDGET = '.bm-root';
@@ -45,7 +47,7 @@ export function read(options) {
       excluded: el.closest('[data-mentor-exclude]') !== null,
     };
     const row = rowOf(el);
-    const schema = row ? row.selector : observe && !tied(el, tag) ? repeated(el) : null;
+    const schema = row ? row.selector : observe && !tied(el, tag) && !ownMentorId(el) ? repeated(el) : null;
     const item = {
       element: tag,
       role: role,
@@ -181,6 +183,14 @@ export function read(options) {
     if (!['input', 'select', 'textarea'].includes(tag) || !el.id || !unique('#' + CSS.escape(el.id))) return false;
     if (el.getAttribute('aria-labelledby')) return true;
     return Array.from(el.labels || []).some(l => l.htmlFor === el.id && !l.contains(el));
+  }
+
+  // BUG-301 — an element the developer named with a data-mentor-id of its own, found once in the page: not a structure
+  // that repeats. Its observed selector is that name (observedSelectorOf), the one the scan gives it, and carries
+  // nothing of the page (BUG-256).
+  function ownMentorId(el) {
+    const id = el.getAttribute('data-mentor-id');
+    return !!id && unique(el.tagName.toLowerCase() + '[data-mentor-id="' + CSS.escape(id) + '"]');
   }
 
   // Observation: the element's place without the positions among siblings. Found twice or more, it is a structure that

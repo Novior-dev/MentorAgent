@@ -98,35 +98,109 @@ public sealed class BrowserStopTests
     }
 
     [Fact]
-    public void A_job_is_empty_only_once_its_process_is_gone()
+    public void A_profile_no_process_holds_goes_without_waiting_for_a_process_still_ending()
     {
-        // BUG-284: what the profile waits for. A job that answered "empty" at once would wait for nothing, and one that never
-        // did would hold every scan for 30 seconds.
+        // BUG-297: on a very busy machine a renderer of the browser, which holds no file of the profile, could take more
+        // than the 30 seconds to end, and the profile waited for it, then stayed when the browser's main process still held
+        // its files. The profile is now tried while the processes end, and goes as soon as none of its files is held.
+        var profile = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mentor-profile-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(profile, "Cookies"), "");
+        using var slow = Process.Start(OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping", "-n 120 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }
+            : new ProcessStartInfo("sleep", "120") { UseShellExecute = false })!;
+        try
+        {
+            var waited = Stopwatch.StartNew();
+
+            CdpBrowser.DeleteProfile(profile, () => slow.HasExited, CdpBrowser.JobWait);
+
+            Directory.Exists(profile).Should().BeFalse();
+            waited.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10),
+                "the profile goes as soon as no file of it is held, not when every process has ended");
+        }
+        finally
+        {
+            if (!slow.HasExited) slow.Kill(entireProcessTree: true);
+            if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_job_has_ended_only_once_each_of_its_processes_has_a_child_that_outlives_its_parent_too()
+    {
+        // BUG-284, BUG-297: what the profile waits for. A job that answered "ended" at once would wait for nothing, and one
+        // that never did would hold every scan for 30 seconds. The child is started once its parent is in the job, so it
+        // is in the job too, and it runs on after its parent is killed, as a browser's helper can.
         if (!OperatingSystem.IsWindows()) return;
-        using var helper = Process.Start(new ProcessStartInfo("ping", "-n 120 127.0.0.1")
+        using var parent = Process.Start(new ProcessStartInfo("cmd.exe", "/c set /p go= & ping -n 120 127.0.0.1 >nul")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
+            RedirectStandardInput = true,
         })!;
-        using var job = BrowserJob.TryContain(helper);
+        using var job = BrowserJob.TryContain(parent);
         try
         {
             job.Should().NotBeNull("Windows puts the process in a job");
-            job!.IsEmpty.Should().BeFalse("its process runs");
-
-            job.Terminate();
-
+            parent.StandardInput.WriteLine("go");
+            // The job also holds the parent's console host: the child is told by its name.
+            bool ChildInJob() => job!.ProcessIds().Any(id =>
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(id);
+                    return process.ProcessName.Equals("PING", StringComparison.OrdinalIgnoreCase);
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                {
+                    return false;   // ended meanwhile
+                }
+            });
             var waited = Stopwatch.StartNew();
-            while (!job.IsEmpty && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(50);
-            job.IsEmpty.Should().BeTrue("the process ended with the job");
-            helper.WaitForExit(10_000).Should().BeTrue();
+            while (!ChildInJob() && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(50);
+            ChildInJob().Should().BeTrue("the parent started its child in the job");
+            job!.Ended.Should().BeFalse("its processes run");
+
+            parent.Kill();   // the parent only
+            parent.WaitForExit(10_000).Should().BeTrue();
+            job.Ended.Should().BeFalse("the child runs on");
+
+            job.TerminateAndHold();
+
+            waited.Restart();
+            while (!job.Ended && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(50);
+            job.Ended.Should().BeTrue("the child ended with the job");
+            job.IsEmpty.Should().BeTrue();
             job.IsClosed.Should().BeFalse("ended, the job stays open until it is disposed");
         }
         finally
         {
-            if (!helper.HasExited) helper.Kill(entireProcessTree: true);
+            if (!parent.HasExited) parent.Kill(entireProcessTree: true);
         }
+    }
+
+    [Fact]
+    public void A_process_that_ended_before_its_job_was_ended_is_not_waited_for()
+    {
+        // BUG-297: a process gone before the handles are taken has nothing left to hold, and the profile does not wait the
+        // 30 seconds for it. Its console host, in the job too, leaves a moment after it: a few seconds at most are waited.
+        if (!OperatingSystem.IsWindows()) return;
+        using var helper = Process.Start(new ProcessStartInfo("cmd.exe", "/c set /p go=")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+        })!;
+        using var job = BrowserJob.TryContain(helper);
+        job.Should().NotBeNull("Windows puts the process in a job");
+        helper.StandardInput.WriteLine("go");
+        helper.WaitForExit(30_000).Should().BeTrue();
+
+        job!.TerminateAndHold();
+
+        var waited = Stopwatch.StartNew();
+        while (!job.Ended && waited.Elapsed < TimeSpan.FromSeconds(10)) Thread.Sleep(50);
+        job.Ended.Should().BeTrue("the process had ended, and what was left of the job ended with it");
     }
 
     [BrowserTheory]

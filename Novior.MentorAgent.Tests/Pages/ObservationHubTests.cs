@@ -155,6 +155,25 @@ public sealed class ObservationHubTests
     }
 
     [Fact]
+    [Trait("Rule", "page.observe-off")]
+    public async Task A_front_end_learns_from_the_hub_whether_the_application_observes_its_pages()
+    {
+        // Story 1837: /mentor/agent.js asks before it loads the observer, and the answer is ReportObservedPage's.
+        static async Task<bool> AskAsync(Action<MentorOptions> configure)
+        {
+            await using var app = await ServerAppFactory.CreateAsync(configure);
+            await using var hub = app.CreateHubConnectionAs("anna");
+            await hub.StartAsync();
+            return await hub.InvokeAsync<bool>("GetPageObservation");
+        }
+
+        (await AskAsync(o => o.AutoMentor.Enabled = false)).Should().BeFalse("the AutoMentor is off");
+        (await AskAsync(o => { o.AutoMentor.Enabled = true; o.AutoMentor.ObservePages = false; }))
+            .Should().BeFalse("the application does not observe its pages");
+        (await AskAsync(o => o.AutoMentor.Enabled = true)).Should().BeTrue("with the AutoMentor the pages are observed by default");
+    }
+
+    [Fact]
     [Trait("Rule", "page.observe")]
     public async Task A_client_whose_hub_connects_late_keeps_what_it_observed_and_sends_it_then()
     {

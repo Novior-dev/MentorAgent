@@ -55,10 +55,11 @@ internal static partial class MentorUiScanCommand
     /// <summary>
     /// Runs <c>novior-mentor</c> with <paramref name="args"/>; the exit code: 0 done, 1 the scan could not run, 2 the
     /// command line is wrong, 3 with <c>--fail-on-change</c> the manifest would change. <paramref name="variables"/>
-    /// reads the environment, by default the process's.
+    /// reads the environment, by default the process's; <paramref name="configure"/>, for the tests only, changes the
+    /// scan's options once the command line has set them.
     /// </summary>
     internal static async Task<int> RunAsync(string[] args, ILoggerFactory loggers, TextWriter error, CancellationToken cancellationToken,
-        Func<string, string?>? variables = null)
+        Func<string, string?>? variables = null, Action<MentorUiScannerOptions>? configure = null)
     {
         if (Parse(args, out var problem) is not { } request)
         {
@@ -94,6 +95,7 @@ internal static partial class MentorUiScanCommand
             // A check in CI reads every page: what the app shows now, not what the last scan kept.
             Full = request.Full || request.FailOnChange,
         };
+        configure?.Invoke(options);
         if (request.Parameters is { } parameters)
         {
             if (ReadParameters(parameters) is not { } values)
@@ -129,7 +131,19 @@ internal static partial class MentorUiScanCommand
         logger.LogInformation("[MentorAgent] Scanning the pages of {App} at {Url}{Accounts}; manifest {Manifest} (page.scan-tool).",
             app.GetName().Name, request.Url, accounts.Count == 0 ? "" : " with no user and as " + string.Join(", ", accounts.Select(a => a.Role)),
             options.ManifestPath);
-        var result = await scan.ScanUrlAsync(request.Url, browser, accounts, write: !request.FailOnChange, cancellationToken).ConfigureAwait(false);
+        MentorUiScanResult? result;
+        try
+        {
+            result = await scan.ScanUrlAsync(request.Url, browser, accounts, write: !request.FailOnChange, cancellationToken).ConfigureAwait(false);
+        }
+        catch (CdpException ex)
+        {
+            // BUG-300 — the browser did not start, or stopped answering: the scan could not run, which is exit 1 and one
+            // line, not the exception and its stack. The messages are the scan's own, never the page's.
+            logger.LogError("[MentorAgent] The scan's browser {Browser} could not start or stopped answering: {Why} (page.scan-browser).",
+                browser, ex.Message);
+            return Failed;
+        }
         if (result is null) return Failed;
         if (request.FailOnChange && result.Changed.Count > 0)
         {

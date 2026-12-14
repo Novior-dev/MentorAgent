@@ -195,8 +195,9 @@ public sealed class McpReservedNameTests
     {
         // BUG-295, the second line: whatever its name, a tool of an MCP server is not decided as an action of the
         // application, with the governor or with the code's flag. Here the server's tool is made to carry the name of
-        // reroute_shipment, an action shipped off that only a governor turns on.
-        var governor = new TestActionGovernor { Enabled = _ => false };
+        // reroute_shipment, an action shipped off that only a governor turns on. Story 2215 — the governor is asked about
+        // it, as the server's tool, which the code ships on: a governor that leaves the code's word leaves it on.
+        var governor = new TestActionGovernor();
         await using var host = Host(new FakeMcpSessionFactory(), [], services: s => s.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorActionGovernor>(governor));
         host.Chat!.Say("ok");
         await host.RunTurnAsync("hello");
@@ -208,7 +209,10 @@ public sealed class McpReservedNameTests
             new GateCall { ToolName = "reroute_shipment", AgentKind = MentorAgentKind.Coordinator }, null, CancellationToken.None);
 
         off.Should().BeNull("the server's tool is decided as the server's, not turned off as the action of the same name");
-        governor.Seen.Skip(asked).Should().NotContain(r => r.ToolName == "reroute_shipment", "the governor is not asked about it");
+        var request = governor.Seen.Skip(asked).Where(r => r.ToolName == "reroute_shipment")
+            .Should().ContainSingle("the governor is asked about the server's tool (story 2215)").Subject;
+        request.Provenance.Should().Be(MentorActionProvenance.McpServer, "never as the application's action");
+        request.ProvenanceName.Should().Be("ops");
     }
 
     /// <summary>An assembly of its own with one action, <c>Shelf.NavigateTo</c>: the tool <c>navigate_to</c>.</summary>

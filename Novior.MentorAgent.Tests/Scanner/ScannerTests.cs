@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -268,6 +269,8 @@ public sealed class ScannerTests : IDisposable
         builder.Services.AddMentorUiScanner(o =>
         {
             o.ManifestPath = ManifestPath;
+            // BUG-299: the page with nothing to act on is read by every scan here; it is not waited for 15 s.
+            o.EmptyPageWait = TimeSpan.FromSeconds(1);
             scanner?.Invoke(o);
         });
 
@@ -292,6 +295,14 @@ public sealed class ScannerTests : IDisposable
         await app.StartAsync();
         return app;
     }
+
+    /// <summary>
+    /// <c>novior-mentor scan</c> as <see cref="MentorUiScanCommand.RunAsync"/> runs it, with the tests' shorter wait for
+    /// a page that shows no element (BUG-299).
+    /// </summary>
+    private static Task<int> ScanCommandAsync(string[] args, ILoggerFactory loggers, TextWriter error, CancellationToken cancellationToken,
+        Func<string, string?>? variables = null)
+        => MentorUiScanCommand.RunAsync(args, loggers, error, cancellationToken, variables, o => o.EmptyPageWait = TimeSpan.FromSeconds(1));
 
     private static Task<MentorUiScanResult?> ScanOf(WebApplication app)
         => app.Services.GetRequiredService<MentorUiScanService>().Completion.WaitAsync(TimeSpan.FromMinutes(3));
@@ -1118,19 +1129,19 @@ public sealed class ScannerTests : IDisposable
     public async Task Without_its_app_built_or_with_a_wrong_command_line_novior_mentor_scan_stops_with_an_exit_code()
     {
         var error = new StringWriter();
-        (await MentorUiScanCommand.RunAsync(["scan", "--url", Nowhere], NullLoggerFactory.Instance, error, CancellationToken.None))
+        (await ScanCommandAsync(["scan", "--url", Nowhere], NullLoggerFactory.Instance, error, CancellationToken.None))
             .Should().Be(MentorUiScanCommand.Usage);
         error.ToString().Should().Contain("--project or --assembly").And.Contain("novior-mentor scan --url");
 
         var project = Path.Combine(_folder, "Shop");
         Directory.CreateDirectory(project);
         File.WriteAllText(Path.Combine(project, "Shop.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk.BlazorWebAssembly\" />");
-        (await MentorUiScanCommand.RunAsync(["scan", "--url", Nowhere, "--project", project], NullLoggerFactory.Instance, error,
+        (await ScanCommandAsync(["scan", "--url", Nowhere, "--project", project], NullLoggerFactory.Instance, error,
             CancellationToken.None)).Should().Be(MentorUiScanCommand.Failed, "not built: no dll to read the pages from");
 
         var parameters = Path.Combine(_folder, "parameters.json");
         File.WriteAllText(parameters, "[1, 2]");
-        (await MentorUiScanCommand.RunAsync(["scan", "--url", Nowhere, "--assembly", typeof(ScannerTests).Assembly.Location,
+        (await ScanCommandAsync(["scan", "--url", Nowhere, "--assembly", typeof(ScannerTests).Assembly.Location,
             "--manifest", ManifestPath, "--parameters", parameters], NullLoggerFactory.Instance, error, CancellationToken.None))
             .Should().Be(MentorUiScanCommand.Failed, "the values of the route parameters are not an object of routes");
         File.Exists(ManifestPath).Should().BeFalse();
@@ -1173,7 +1184,7 @@ public sealed class ScannerTests : IDisposable
         var byScanner = ManifestOf(ManifestPath).Pages;
 
         var byTool = Path.Combine(_folder, "tool", MentorUiScanService.ManifestFileName);
-        (await MentorUiScanCommand.RunAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
+        (await ScanCommandAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
             "--manifest", byTool], NullLoggerFactory.Instance, TextWriter.Null, CancellationToken.None)).Should().Be(MentorUiScanCommand.Done);
 
         static string Content(IEnumerable<MentorUiManifest.Page> pages)
@@ -1210,6 +1221,25 @@ public sealed class ScannerTests : IDisposable
     }
 
     [Fact]
+    [Trait("Rule", "page.scan-tool")]
+    public async Task When_its_browser_does_not_start_novior_mentor_scan_says_so_and_ends_with_1_BUG_300()
+    {
+        // BUG-300 — a browser that exits before it listens (Edge started from Git Bash) ended the tool with an unhandled
+        // CdpException and its stack, not with the exit 1 the README gives for a scan that could not run.
+        var notABrowser = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "whoami.exe") : "/bin/true";
+        File.Exists(notABrowser).Should().BeTrue(notABrowser);
+        var logs = new ScanLogs();
+        using var loggers = LoggerFactory.Create(b => b.AddProvider(logs));
+
+        var exit = await MentorUiScanCommand.RunAsync(["scan", "--url", Nowhere, "--assembly", typeof(ScannerTests).Assembly.Location,
+            "--manifest", ManifestPath, "--browser", notABrowser], loggers, TextWriter.Null, CancellationToken.None);
+
+        exit.Should().Be(MentorUiScanCommand.Failed);
+        logs.Lines.Should().ContainSingle(l => l.Contains("could not start or stopped answering") && l.Contains("before it listened"));
+        File.Exists(ManifestPath).Should().BeFalse("nothing was scanned");
+    }
+
+    [Fact]
     [Trait("Rule", "page.scan-ci")]
     public async Task Without_the_accounts_cookie_novior_mentor_scan_stops_and_never_scans_with_no_user_in_its_place()
     {
@@ -1217,7 +1247,7 @@ public sealed class ScannerTests : IDisposable
         using var loggers = LoggerFactory.Create(b => b.AddProvider(logs));
         foreach (var held in new[] { null, "", "not a cookie" })
         {
-            (await MentorUiScanCommand.RunAsync(["scan", "--url", Nowhere, "--assembly", typeof(ScannerTests).Assembly.Location,
+            (await ScanCommandAsync(["scan", "--url", Nowhere, "--assembly", typeof(ScannerTests).Assembly.Location,
                 "--manifest", ManifestPath, "--account", "Manager=SCAN_MANAGER"], loggers, TextWriter.Null, CancellationToken.None,
                 _ => held)).Should().Be(MentorUiScanCommand.Failed, held);
         }
@@ -1246,7 +1276,7 @@ public sealed class ScannerTests : IDisposable
 
         var logs = new ScanLogs();
         using var loggers = LoggerFactory.Create(b => b.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
-        (await MentorUiScanCommand.RunAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
+        (await ScanCommandAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
             "--manifest", ManifestPath, "--account", "Manager=SCAN_MANAGER"], loggers, TextWriter.Null, CancellationToken.None,
             name => name == "SCAN_MANAGER" ? cookie : null)).Should().Be(MentorUiScanCommand.Done);
 
@@ -1290,7 +1320,7 @@ public sealed class ScannerTests : IDisposable
         var logs = new ScanLogs();
         using var loggers = LoggerFactory.Create(b => b.AddProvider(logs));
 
-        (await MentorUiScanCommand.RunAsync(Args(), loggers, TextWriter.Null, CancellationToken.None)).Should().Be(MentorUiScanCommand.Done);
+        (await ScanCommandAsync(Args(), loggers, TextWriter.Null, CancellationToken.None)).Should().Be(MentorUiScanCommand.Done);
         var pages = ManifestOf(ManifestPath).Pages;
         pages.Single(p => p.Route == "/wasm/home").Elements.Select(e => e.Selector).Should().Equal("#start");
         pages.Single(p => p.Route == "/wasm/reports").Elements.Select(e => e.Selector).Should().Equal("#back");
@@ -1298,11 +1328,11 @@ public sealed class ScannerTests : IDisposable
         var statePath = Path.Combine(_folder, "obj", MentorUiScanState.FileName);
         var state = File.ReadAllBytes(statePath);
 
-        (await MentorUiScanCommand.RunAsync(Args("--fail-on-change"), loggers, TextWriter.Null, CancellationToken.None))
+        (await ScanCommandAsync(Args("--fail-on-change"), loggers, TextWriter.Null, CancellationToken.None))
             .Should().Be(MentorUiScanCommand.Done, "nothing changed");
 
         extra = true;   // a new element on one page
-        (await MentorUiScanCommand.RunAsync(Args("--fail-on-change"), loggers, TextWriter.Null, CancellationToken.None))
+        (await ScanCommandAsync(Args("--fail-on-change"), loggers, TextWriter.Null, CancellationToken.None))
             .Should().Be(MentorUiScanCommand.Changed);
         logs.Lines.Should().Contain(l => l.Contains("would change") && l.Contains("~ /wasm/home"));
         File.ReadAllBytes(ManifestPath).Should().Equal(bytes, "--fail-on-change writes nothing");
@@ -1376,7 +1406,7 @@ public sealed class ScannerTests : IDisposable
         var manager = await CookieAsync("Cookies", "Manager");
         var staff = await CookieAsync("Staff", "Staff");
 
-        (await MentorUiScanCommand.RunAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
+        (await ScanCommandAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
             "--manifest", ManifestPath, "--account", "Manager=SCAN_MANAGER", "--account", "Staff=SCAN_STAFF"], NullLoggerFactory.Instance,
             TextWriter.Null, CancellationToken.None, name => name switch { "SCAN_MANAGER" => manager, "SCAN_STAFF" => staff, _ => null }))
             .Should().Be(MentorUiScanCommand.Done);
@@ -1478,6 +1508,138 @@ public sealed class ScannerTests : IDisposable
         (await ScanOf(app)).Should().BeNull();
         File.Exists(ManifestPath).Should().BeFalse();
         logs.Lines.Should().Contain(l => l.Contains("FrontEndUrl is not an http or https address"));
+    }
+
+    /// <summary>
+    /// BUG-299: a front end whose every page shows "Loading..." first, as a WebAssembly app does while its runtime
+    /// downloads, with the hidden error banner of the WebAssembly template and its Reload link, which the scan leaves
+    /// out, and draws its elements after the time <paramref name="loading"/> gives when the page is asked for;
+    /// <see cref="Timeout.InfiniteTimeSpan"/> never draws them.
+    /// </summary>
+    private static async Task<WebApplication> LoadingFrontEndAsync(Func<TimeSpan> loading)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        var app = builder.Build();
+        app.MapFallback(() =>
+        {
+            var delay = loading();
+            var ms = delay == Timeout.InfiniteTimeSpan ? -1 : (int)delay.TotalMilliseconds;
+            return Results.Content(LoadingPage.Replace("DELAY", ms.ToString(System.Globalization.CultureInfo.InvariantCulture)), "text/html");
+        });
+        await app.StartAsync();
+        return app;
+    }
+
+    private const string LoadingPage = """
+        <!DOCTYPE html><html><body><div id="app"><p>Loading...</p></div>
+        <div id="blazor-error-ui" style="display:none">An unhandled error has occurred. <a href="." class="reload">Reload</a> <span class="dismiss">x</span></div>
+        <script>
+        const views = {
+          '/': '<h1>Home</h1><a href="/next">Next</a>',
+          '/next': '<h1>Next</h1><button type="button" id="next-ready">Ready</button>',
+        };
+        const delay = DELAY;
+        if (delay >= 0) setTimeout(() => { document.getElementById('app').innerHTML = views[location.pathname] || '<h1>Not found</h1>'; }, delay);
+        </script></body></html>
+        """;
+
+    [BrowserFact]
+    [Trait("Rule", "page.scan")]
+    public async Task A_page_still_loading_is_read_once_it_shows_its_elements_and_its_links_are_followed_BUG_299()
+    {
+        await using var front = await LoadingFrontEndAsync(() => TimeSpan.FromSeconds(2));
+        await using var app = await SiteAsync(scanner: o =>
+        {
+            o.FrontEndUrl = new Uri(front.Urls.First());
+            o.EmptyPageWait = TimeSpan.FromSeconds(10);
+        });
+
+        var result = await ScanOf(app);
+
+        result.Should().NotBeNull();
+        result!.Failed.Should().BeEmpty();
+        var manifest = ManifestOf(ManifestPath);
+        manifest.Pages.Select(p => p.Route).Should().BeEquivalentTo(["/", "/next"],
+            "the first page's link is followed once the page shows it, not looked for on its loading screen");
+        manifest.Pages.Single(p => p.Route == "/").Elements.Should().NotBeEmpty("the page is read once it shows its link");
+        manifest.Pages.Single(p => p.Route == "/next").Elements.Should().Contain(e => e.Selector == "#next-ready");
+    }
+
+    [BrowserFact]
+    [Trait("Rule", "page.scan")]
+    public async Task A_page_that_shows_nothing_in_time_is_in_the_manifest_with_none_or_keeps_its_last_read_and_the_log_says_so_BUG_299()
+    {
+        var loading = Timeout.InfiniteTimeSpan;
+        await using var front = await LoadingFrontEndAsync(() => loading);
+        async Task<(MentorUiScanResult Result, ScanLogs Logs)> ScanAsync()
+        {
+            var logs = new ScanLogs();
+            await using var app = await SiteAsync(scanner: o =>
+            {
+                o.FrontEndUrl = new Uri(front.Urls.First());
+                o.FrontEndRoutes = ["/next"];
+            }, services: s => s.AddSingleton<ILoggerProvider>(logs));
+            return ((await ScanOf(app))!, logs);
+        }
+
+        // Never read before: in the manifest with no element, and the log says so.
+        var (first, firstLogs) = await ScanAsync();
+        first.Failed.Should().BeEmpty();
+        ManifestOf(ManifestPath).Pages.Single(p => p.Route == "/next").Elements.Should().BeEmpty();
+        firstLogs.Lines.Should().Contain(l => l.Contains("/next") && l.Contains("with no element after"));
+
+        // Shown: read.
+        loading = TimeSpan.Zero;
+        var (second, secondLogs) = await ScanAsync();
+        second.Failed.Should().BeEmpty();
+        ManifestOf(ManifestPath).Pages.Single(p => p.Route == "/next").Elements.Should().Contain(e => e.Selector == "#next-ready");
+        secondLogs.Lines.Should().NotContain(l => l.Contains("with no element after"));
+
+        // Nothing in time again: what the last scan read stays, the page counts among those not read, and the log says so.
+        loading = Timeout.InfiniteTimeSpan;
+        var (third, thirdLogs) = await ScanAsync();
+        third.Failed.Should().Equal(["/next"]);
+        ManifestOf(ManifestPath).Pages.Single(p => p.Route == "/next").Elements.Should().Contain(e => e.Selector == "#next-ready",
+            "a read made too early does not take away what the page has");
+        thirdLogs.Lines.Should().Contain(l => l.Contains("/next") && l.Contains("keeps what the last scan read"));
+    }
+
+    [Fact]
+    [Trait("Rule", "page.scan")]
+    public void Outside_the_tests_a_page_that_shows_nothing_yet_is_waited_for_as_long_as_PageTimeout_BUG_299()
+    {
+        var options = new MentorUiScannerOptions { PageTimeout = TimeSpan.FromSeconds(42) };
+        options.EmptyPageWait.Should().BeNull("only the tests shorten the wait");
+        MentorUiScanService.EmptyWait(options).Should().Be(TimeSpan.FromSeconds(42));
+
+        var bound = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["EmptyPageWait"] = "00:00:01", ["PageTimeout"] = "00:00:20" })
+            .Build().Get<MentorUiScannerOptions>()!;
+        bound.EmptyPageWait.Should().BeNull("the configuration cannot set it");
+        MentorUiScanService.EmptyWait(bound).Should().Be(TimeSpan.FromSeconds(20));
+
+        options.EmptyPageWait = TimeSpan.FromSeconds(1);
+        MentorUiScanService.EmptyWait(options).Should().Be(TimeSpan.FromSeconds(1));
+    }
+
+    [BrowserFact]
+    [Trait("Rule", "page.scan-tool")]
+    public async Task Novior_mentor_scan_waits_as_long_as_PageTimeout_for_a_page_that_shows_nothing_BUG_299()
+    {
+        // As Program.cs runs it, with no configure: the page with nothing to act on is waited for 15 s, never the
+        // tests' 1 s, and the warning gives the wait.
+        await using var app = await SiteAsync();
+        var logs = new ScanLogs();
+        using var loggers = LoggerFactory.Create(b => b.AddProvider(logs));
+
+        (await MentorUiScanCommand.RunAsync(["scan", "--url", app.Urls.First(), "--assembly", typeof(ScannerTests).Assembly.Location,
+            "--manifest", ManifestPath], loggers, TextWriter.Null, CancellationToken.None)).Should().Be(MentorUiScanCommand.Done);
+
+        logs.Lines.Should().ContainSingle(l => l.Contains("with no element after"))
+            .Which.Should().Contain("/scan/empty").And.Contain("00:00:15");
+        ManifestOf(ManifestPath).Pages.Single(p => p.Route == "/scan/empty").Elements.Should().BeEmpty();
     }
 
     /// <summary>What a command wrote to its log, each line formatted.</summary>

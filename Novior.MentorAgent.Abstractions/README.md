@@ -85,7 +85,7 @@ This package is the shared foundation of the MentorAgent family. It contains all
 | `ChatPosition` | BottomRight, BottomLeft, TopRight, TopLeft, SideRight, SideLeft |
 | `MentorshipLevel` | Minimal, Standard, Proactive |
 | `MentorHostedTools` | `[Flags]` — None, WebSearch, CodeInterpreter, FileSearch, ImageGeneration, HostedMcp. The set the model provider may run on its own infrastructure; also what the server publishes on connect so a client badge never drifts from the server |
-| `MentorModelKind` | Cheap, Strong, Embedding, Other — how a model's usage is attributed in the metrics snapshot. `Other` is any model id that is none of the three configured ones, e.g. a `ClassifierChatClient` on its own deployment |
+| `MentorModelKind` | Cheap, Strong, Embedding, Other — how a model's usage is attributed in the metrics snapshot. `Other` is any model that is none of the three configured ones — an id they do not use, e.g. a `ClassifierChatClient` on its own deployment, or one of their ids that a client reports with another provider |
 | `MentorCardActionKind` | SendMessage, Navigate, UIAction — what a card button does |
 | `MentorCardAccent` | Default, Success, Warning, Danger, Info — the card's colour accent |
 
@@ -674,8 +674,8 @@ and the package version as the `?v=` (`ChatWidget` adds the commit; a link you w
 version), in `App.razor` (Blazor Server / Web App) or `index.html`:
 
 ```html
-<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.6.0" rel="stylesheet" />
-<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.6.0"></script>
+<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0" rel="stylesheet" />
+<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0"></script>
 ```
 
 The script can safely load a second time on a page where `ChatWidget` also renders: the later tag

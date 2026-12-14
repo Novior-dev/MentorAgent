@@ -35,7 +35,7 @@ compatible.
 
 | Version | Fixes |
 |---|---|
-| 1.6.x (latest minor) | ✅ Every fix |
+| 1.7.x (latest minor) | ✅ Every fix |
 | Earlier minor versions | ❌ Upgrade to the latest minor version, which is compatible |
 | Release candidates and previews | ❌ |
 

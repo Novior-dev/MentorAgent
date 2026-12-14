@@ -26,6 +26,12 @@ internal static class AnnouncedActionCheck
     internal const string NoneLabel      = "NONE";
 
     /// <summary>
+    /// Bug 1968 (BUG-264) — how a called tool that only reads is marked on the "Called:" line of
+    /// <see cref="QuestionAfterCalls"/>.
+    /// </summary>
+    internal const string ReadOnlyMark = " (read-only)";
+
+    /// <summary>
     /// The classifier's instructions. English, whatever the language of the conversation. The label comes first, and with
     /// ANNOUNCED or CLAIMED the name of the tool that does the action, when one of the listed tools does it: the second
     /// request then tells the model that this tool is there to call. Told only "call it, or say that it cannot be done",
@@ -52,18 +58,24 @@ internal static class AnnouncedActionCheck
     /// </summary>
     internal const string QuestionAfterCalls = """
         You check one reply of an assistant that can act in a software application only by calling its tools. In this
-        turn the assistant called the tools listed after "Called:", and only those ran in the application.
+        turn the assistant called the tools listed after "Called:", and only those ran in the application. A called tool
+        marked "(read-only)" only read records, and changed nothing.
         Read the user's message, the assistant's reply, the names of the assistant's tools and of the tools it called,
         and answer with one label:
         ANNOUNCED - the reply says the assistant is doing an action in the application, or is about to do it now,
         without waiting for an answer from the user, and none of the called tools does that action.
-        CLAIMED - the reply says the assistant has just done an action in the application, and none of the called tools
-        does that action. The state or the values of the records the called tools read are not an action done now.
+        CLAIMED - the reply says that the assistant itself did an action in the application in this turn, and none of the
+        called tools does that action.
         NONE - anything else: an answer or an explanation, one that reports what the called tools did or returned, or
         the state and the values of the records they read, included; a question to the user, an offer or a plan that
         waits for the user's yes, a refusal, or a statement that something cannot be done.
+        A record's state, its history or what happened to it before this turn is a value that was read, whatever the
+        words: a verb in the past, in the passive or as a participle that describes the record is NONE, also when one
+        of the tools could do that action. Only a reply that says the assistant did it in this turn is CLAIMED.
         After ANNOUNCED or CLAIMED, write the name of the tool that does that action, exactly as it is listed, when one of
-        the tools does it; write nothing after the label when none does. Write nothing after NONE.
+        the tools does it, also when the assistant did not call it. Write nothing after the label when none of the tools
+        does that very action: a tool that does something else with the same records is not the tool of that action.
+        Write nothing after NONE.
         """;
 
     /// <summary>
