@@ -55,7 +55,7 @@ internal sealed class MentorGatePreview(
 
         // MentorAgent's MCP server decides by rules of its own (McpCallerPrincipal, what it publishes): not evaluated.
         if (query.Surface is not (MentorActionSurface.InProcess or MentorActionSurface.Hub or MentorActionSurface.Sse
-                                  or MentorActionSurface.A2A))
+                                  or MentorActionSurface.AgUi or MentorActionSurface.A2A))
             return null;
 
         await using var scope = services.CreateAsyncScope();

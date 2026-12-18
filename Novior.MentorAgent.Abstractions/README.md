@@ -191,6 +191,7 @@ host you use.
 | `OnRefresh` | `EventCallback` | — | Fired *after* the Refresh button re-resolves. Handle it in WASM to re-fetch; in Blazor Server you can ignore it |
 | `Currency` | `string` | `"$"` | Symbol prefixed to every cost figure. The library never converts — supply `ModelPricing` already in the currency you want shown |
 | `Language` | `MentorLanguage?` | `null` | `null` → the `MentorLocalizer` from DI, which follows the `Language` option on both hosts (`AddMentorAgent()` and `AddMentorAgentBlazor()` both register it). Pass it only to override that language, or in an app that registered neither; there the dashboard falls back to English |
+| `ShowConsoleLink` | `bool` | `false` | Shows a line with a link to the console's page, opened in a new tab with no query and no referrer; the dashboard sends nothing |
 
 The Refresh button is part of the populated view; `OnRefresh` only decides whether anything of yours
 runs when it is pressed. With no data at all the component renders its empty state rather than
@@ -210,6 +211,9 @@ first (so a Prometheus/Azure Monitor aggregate wins), then the live in-RAM `IMen
                  OnRefresh="Reload"
                  Currency="€"
                  Language="MentorLanguage.Italian" />
+
+@* With the line that links to the console's page (off by default) *@
+<MentorDashboard ShowConsoleLink="true" />
 ```
 
 ### `MentorCardView`
@@ -674,8 +678,8 @@ and the package version as the `?v=` (`ChatWidget` adds the commit; a link you w
 version), in `App.razor` (Blazor Server / Web App) or `index.html`:
 
 ```html
-<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0" rel="stylesheet" />
-<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0"></script>
+<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.8.0" rel="stylesheet" />
+<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.8.0"></script>
 ```
 
 The script can safely load a second time on a page where `ChatWidget` also renders: the later tag
@@ -789,7 +793,7 @@ package — the WASM build will not fail at compile time, it will fail at runtim
 - .NET 10.0 or later
 - `Microsoft.AspNetCore.Components.Web` 10.0.16
 - `Microsoft.AspNetCore.Components.Authorization` 10.0.16
-- `Microsoft.Extensions.AI` 11.0.1
+- `Microsoft.Extensions.AI` 11.1.0
 
 No AI provider, no server packages, no JavaScript dependencies beyond the browser's own Speech and
 File APIs.

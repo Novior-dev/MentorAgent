@@ -76,8 +76,8 @@ public sealed class AgentAnsweringTests
                 };
         });
 
-    private static MentorHostFixture HostWithTheCarrier(bool declareRemote)
-        => MentorHostFixture.Create(o => o.MemoryAutoCapture = false,
+    private static MentorHostFixture HostWithTheCarrier(bool declareRemote, Action<Novior.MentorAgent.Options.MentorOptions>? configure = null)
+        => MentorHostFixture.Create(o => { o.MemoryAutoCapture = false; configure?.Invoke(o); },
             s => s.AddSingleton<IMentorAgentSource>(new CarrierSource(declareRemote)),
             withRecorder: true);
 
@@ -133,5 +133,25 @@ public sealed class AgentAnsweringTests
 
         Show(Answerers(host)).Should().Be("Remote:CarrierAgent",
             "the source declared it an agent of another system. Warnings: {0}", host.Logs.WarningText);
+    }
+
+    /// <summary>
+    /// Story 1788 — the answer of an agent a source built and declared remote is content the application does not
+    /// control: no A2A client of MentorAgent's wraps it, and the delegation exposes the conversation to it. A specialist's
+    /// answer does not.
+    /// </summary>
+    [Theory]
+    [Trait("Rule", "confirm.after-untrusted-content")]
+    [InlineData(true, "CarrierAgent")]
+    [InlineData(false, null)]
+    public async Task The_answer_of_an_agent_its_source_declared_remote_exposes_the_conversation(bool declareRemote, string? source)
+    {
+        await using var host = HostWithTheCarrier(declareRemote, o => o.ConfirmWritesAfterUntrustedContent = true);
+        Delegate(host.Chat!);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        (await host.RunTurnAsync("when does order 7 ship?", deadline.Token)).Should().BeNull();
+
+        host.Get<MentorTurnContext>().ExposedBy.Should().Be(source, "Warnings: {0}", host.Logs.WarningText);
     }
 }

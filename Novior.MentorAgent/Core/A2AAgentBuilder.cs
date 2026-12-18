@@ -38,13 +38,18 @@ internal sealed class A2AAgentBuilder : IDisposable
         A2ACardCache? cards = null,
         // Optional so the builder can still be constructed by hand; without the shared sentinel
         // there is nothing to be quiet about.
-        CoordinatorAnnouncement? announcement = null)
+        CoordinatorAnnouncement? announcement = null,
+        // Story 1788 — the session's turn, which a remote agent's answer exposes; optional, as the others.
+        MentorTurnContext? turn = null)
     {
         _options      = options.Value;
         _logger       = logger;
         _cards        = cards;
         _announcement = announcement;
+        _turn         = turn;
     }
+
+    private readonly MentorTurnContext? _turn;
 
     private readonly CoordinatorAnnouncement? _announcement;
 
@@ -122,7 +127,12 @@ internal sealed class A2AAgentBuilder : IDisposable
                 var a2aClient = A2AClientFactory.Create(card, httpClient);
 
                 // Wrap as IChatClient so Agent Framework can use it in Handoff
-                var chatClient = A2AChatClient.ForCard(card, a2aClient, remote.Name, _logger);
+                IChatClient chatClient = A2AChatClient.ForCard(card, a2aClient, remote.Name, _logger);
+
+                // Story 1788 — what a remote agent the application does not trust answers is content it does not control.
+                if (_options.ConfirmWritesAfterUntrustedContent && _turn is not null
+                    && !UntrustedContentSources.IsTrusted(_options, remote.Name, _logger))
+                    chatClient = new UntrustedContentChatClient(chatClient, remote.Name, _turn);
 
                 var agent = new ChatClientAgent(
                     chatClient,

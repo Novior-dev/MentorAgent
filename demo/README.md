@@ -26,10 +26,27 @@ missing.
 | `Demo:Provider` | `OpenAI` | `OpenAI` or `AzureOpenAI` |
 | `Demo:Model` | `gpt-4.1-mini` | The model; on Azure OpenAI, the deployment name |
 | `Demo:Endpoint` | — | Azure OpenAI only: the resource's endpoint |
-| `Demo:ApiKey` | — | The key, in the user secrets only |
+| `Demo:ApiKey` | — | The key, in the user secrets only, or in a codespace a secret of your GitHub account |
 
 The first three are in `appsettings.json`. Any of them can also go in the user secrets or on the command line,
 for example `dotnet run -- --Demo:Model=gpt-4.1`.
+
+### In a codespace
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/Novior-dev/MentorAgent?quickstart=1)
+
+The repository has a development container, in `.devcontainer/`. GitHub Codespaces, or any editor that opens dev
+containers, builds the demo on .NET 10 and starts it, with nothing installed on your machine. The first start takes
+a few minutes: the container installs the SDK that `global.json` pins and builds the demo with the library. Then the
+demo opens in the browser, on port 5000.
+
+The codespace runs on your own GitHub account, and its hours count against your Codespaces quota. Stop or delete
+the codespace when you are done.
+
+The key is not in the container. The page that creates the codespace lists `Demo__ApiKey` as a recommended secret,
+and for Azure OpenAI also `Demo__Provider` and `Demo__Endpoint`. GitHub keeps them as Codespaces secrets of your
+account and passes them to the demo as environment variables, which the demo reads as the settings of
+[the table above](#the-model). Without them the demo starts with the assistant off.
 
 ## What is in it
 
@@ -91,9 +108,9 @@ The demo references the library's projects, so it always runs the code of this r
 application, reference the package instead, together with the SDK of the provider you use:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent" Version="1.7.0" />
+<PackageReference Include="Novior.MentorAgent" Version="1.8.0" />
 <PackageReference Include="Azure.AI.OpenAI" Version="2.9.0-beta.1" />
-<PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
+<PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
 ```
 
 Then follow the [main README](../Novior.MentorAgent/README.md).

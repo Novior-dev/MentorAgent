@@ -1,0 +1,59 @@
+// The development container of the repository: the demo in demo/MentorAgentDemo on .NET 10, ready in a few minutes
+// with nothing installed on the visitor's machine. GitHub Codespaces reads this file from the default branch.
+// No key lives here: the model key is a Codespaces secret of whoever opens the container (see "secrets" below).
+{
+  "name": "MentorAgent demo",
+
+  // .NET 10 on Ubuntu 24.04, image version 1. Never "latest": it moves to the next .NET as soon as there is one.
+  "image": "mcr.microsoft.com/devcontainers/dotnet:1-10.0-noble",
+
+  // The image's SDK is the newest 10.0 band, while global.json pins one exact SDK with rollForward "disable".
+  // The script installs that SDK, read from global.json, then builds the demo.
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+
+  // The demo starts in a terminal each time the editor attaches; without a key the assistant stays off and the
+  // pages say what is missing.
+  "postAttachCommand": {
+    "demo": "dotnet run --project demo/MentorAgentDemo"
+  },
+
+  // The .NET images listen on 8080 by default (ASPNETCORE_HTTP_PORTS); the demo has no launchSettings.json, so
+  // the port is set here, once, for every `dotnet run` in the container.
+  "containerEnv": {
+    "ASPNETCORE_HTTP_PORTS": "5000"
+  },
+  "forwardPorts": [5000],
+  "portsAttributes": {
+    "5000": {
+      "label": "MentorAgent demo",
+      "onAutoForward": "openBrowser"
+    }
+  },
+
+  // Asked when a codespace is created and kept in the visitor's own GitHub account, never in the repository.
+  // Codespaces passes them as environment variables, which the demo reads after its user secrets:
+  // Demo__ApiKey is the setting Demo:ApiKey.
+  "secrets": {
+    "Demo__ApiKey": {
+      "description": "Your OpenAI or Azure OpenAI key, for the assistant. Without it the demo runs with the assistant off.",
+      "documentationUrl": "https://github.com/Novior-dev/MentorAgent/tree/main/demo#the-model"
+    },
+    "Demo__Provider": {
+      "description": "OpenAI (the default) or AzureOpenAI.",
+      "documentationUrl": "https://github.com/Novior-dev/MentorAgent/tree/main/demo#the-model"
+    },
+    "Demo__Endpoint": {
+      "description": "Azure OpenAI only: the endpoint of your resource.",
+      "documentationUrl": "https://github.com/Novior-dev/MentorAgent/tree/main/demo#the-model"
+    }
+  },
+
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["demo/README.md"]
+    },
+    "vscode": {
+      "extensions": ["ms-dotnettools.csharp"]
+    }
+  }
+}

@@ -328,6 +328,47 @@ public sealed class A2AServerSurfaceTests
         app.Logs.Records.Should().ContainSingle(r => r.Message.Contains("written without calling any tool"));
     }
 
+    // ── BUG-311 · a greeting over A2A must not erase the caller's memory ──────────
+
+    [Fact]
+    public async Task A_task_from_another_agent_is_not_offered_forget_all_and_a_greeting_keeps_the_callers_memory()
+    {
+        // Found live on 1.7.0 and on the 1.8.0 release candidate with «Ciao» over A2A. The first reply called no tool, so
+        // the second attempt was required to call one, and for a greeting the model picked forget_all, the caller's
+        // erasure: 11 tasks in 12 on 1.7.0, 6 in 12 on the candidate. A signed-in caller lost every fact saved about them.
+        await using var app = await ServerAppFactory.CreateAsync(
+            configure: o =>
+            {
+                o.A2AServerEnabled = true;
+                o.A2AServerUrl = "http://localhost/a2a";
+                o.UseMemoryContext = true;
+                o.MemoryAutoCapture = false;
+            },
+            userId: "u1",
+            configureApp: a => a.UseEndpoints(e => e.MapMentorAgentA2A()));
+        var store = app.Services.GetRequiredService<Novior.MentorAgent.Memory.IMentorMemoryStore>();
+        await store.SaveAsync("u1", "favourite_report", "monthly sales");
+
+        // A model required to call a tool, with nothing that fits a greeting, takes the one with no argument.
+        app.Chat.Say("Ciao! Come posso aiutarti?")
+                .Respond((_, options) => ToolCall(
+                    (options?.Tools ?? []).Any(t => t.Name == "forget_all") ? "forget_all" : "count_open_orders"))
+                .Say("Ciao! Come posso aiutarti?")
+                .Say("NO");
+
+        await AskOverA2AAsync(app, "Ciao");
+
+        app.Chat.Calls.Where(c => c.ToolNames.Count > 0).Should().NotBeEmpty()
+            .And.OnlyContain(c => !c.ToolNames.Contains("forget_all"),
+                "a task from another agent has no person behind it to ask for the erasure");
+        (await store.GetAsync("u1", "favourite_report")).Should().Be("monthly sales");
+        app.Logs.Records.Should().NotContain(r => r.Message.Contains("Memory cleared"));
+    }
+
+    private static Microsoft.Extensions.AI.ChatResponse ToolCall(string name)
+        => new(new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.Assistant,
+            [new Microsoft.Extensions.AI.FunctionCallContent(Guid.NewGuid().ToString("N"), name)]));
+
     // ── BUG-271 · a provider that refuses a required tool choice ─────────────────
 
     [Fact]

@@ -22,6 +22,7 @@ Expose a fully-featured AI assistant backend from **any ASP.NET Core application
   - [Angular component](#complete-chat-component--angular)
   - [Vue component](#complete-chat-component--vue)
   - [.NET MAUI / console](#net-maui--console)
+  - [Option C — AG-UI](#option-c--ag-ui)
 - [Recipes in React, Angular and other front ends](#recipes-in-react-angular-and-other-front-ends)
 - [Multimodal image input](#multimodal-image-input)
 - [Hosted tools (web search, code interpreter, file search, images, remote MCP)](#hosted-tools-web-search-code-interpreter-file-search-images-remote-mcp)
@@ -84,6 +85,7 @@ Expose a fully-featured AI assistant backend from **any ASP.NET Core application
 | `/mentor/tour` | **HTTP GET** | All clients — [onboarding tour](#onboarding-tour) steps as JSON; `?language=it` for the tour in that language |
 | `/mentor/session` | **HTTP GET / POST** | All SignalR clients: saves and restores the connection's conversation (`?connectionId=...`). `GET` returns the snapshot — opaque, protected with ASP.NET Core Data Protection and bound to the connection's user (`204` when there is nothing to save yet). `POST` with that snapshot as JSON body restores it (`400` if it is not one this server issued for this user, was edited, cannot be used by this host, or does not parse; `415` unless the request's content type is JSON). Owner-checked like approve/cancel, before the body is read. A `404` right after connecting means the connection's scope is not registered yet: restore after the first hub call, or retry once |
 | `/mentor/admin/metrics` | **HTTP GET** | Operator dashboards — [token & cost snapshot](#token--cost-dashboard), role-gated. Never expose to end users |
+| `/mentor/ag-ui` *(if mapped)* | **AG-UI 1.0** (SSE) | Chat components that speak AG-UI — `POST` a `RunAgentInput`, answered with the run's events. Mapped only by `MapMentorAgentAgUi()`: see [Option C — AG-UI](#option-c--ag-ui) |
 | `/mcp` | **MCP server** | Claude Desktop, VS Code Copilot, Cursor, any MCP client |
 | `/.well-known/agent-card.json` + `/a2a` | **A2A agent** | Other AI agents, orchestrators |
 
@@ -1227,6 +1229,96 @@ Console.ReadLine();
 await connection.StopAsync();
 ```
 
+### Option C — AG-UI
+
+For chat components that speak the [AG-UI protocol](https://docs.ag-ui.com) (1.0). The endpoint is off until you
+map it — `MapMentorAgentServer()` does not:
+
+```csharp
+builder.Services.AddMentorAgentServer();
+app.MapMentorAgentAgUi().RequireAuthorization();          // POST /mentor/ag-ui
+// app.MapMentorAgentAgUi("/assistant/ag-ui", o => o.ResumeWindow = TimeSpan.FromMinutes(2));
+```
+
+A turn here passes the same gate, policies and per-user limits as on the hub and on `/mentor/chat`; observers and
+policies see it as `MentorActionSurface.AgUi` (tag `ag-ui`). The cross-site check of `/mentor/chat` applies too.
+
+**What is read of a run.** `threadId`, `runId` (1–128 characters each) and the last message, which must be the
+user's, with its text. Nothing else the client sends reaches the model: its `system`, `developer`, `assistant` and
+`tool` messages, `tools`, `context`, `state` and `forwardedProps` are not read. The conversation of a thread lives on
+the server, keyed by the caller and the `threadId`: another user with the same `threadId` has a conversation of their
+own. Only a signed-in caller keeps a thread from one turn to the next; an anonymous caller's conversation ends with
+its turn.
+
+**The events.**
+
+```text
+data: {"type":"RUN_STARTED","threadId":"…","runId":"…"}
+data: {"type":"CUSTOM","name":"mentor.answering","value":{"kind":"coordinator","name":"…"}}
+data: {"type":"TEXT_MESSAGE_START","messageId":"…","role":"assistant"}
+data: {"type":"CUSTOM","name":"mentor.aiGenerated","value":{"messageId":"…"}}
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"…","delta":"Hello"}
+data: {"type":"TEXT_MESSAGE_END","messageId":"…"}
+data: {"type":"RUN_FINISHED","threadId":"…","runId":"…","outcome":{"type":"success"}}
+```
+
+A refusal ends the run with `RUN_ERROR` and its code instead (for example `assistant.off`).
+
+What AG-UI has no event for comes as an event of type `CUSTOM`, whose `value` is what the matching frame of
+`/mentor/chat` carries. A client that does not read them gets the same text.
+
+| `name` | `value` | When |
+|---|---|---|
+| `mentor.answering` | `kind`, `name` (and `team` for a member of a team) | Before the first text of whoever answers |
+| `mentor.cards` | `cards` | The model showed generative cards |
+| `mentor.navigation` | `url` | The model asked to open a page |
+| `mentor.aiGenerated` | `messageId` | Right after each `TEXT_MESSAGE_START`: the text of that message is generated |
+
+**Confirmations are interrupts.** When an action needs a confirmation, the run ends with an interrupt instead of
+`success`, and the turn waits on the server:
+
+```text
+data: {"type":"RUN_FINISHED","threadId":"t-1","runId":"r-1","outcome":{"type":"interrupt","interrupts":[
+       {"id":"<actionId>","reason":"confirmation","message":"Refund order 42?","expiresAt":"2026-12-15T17:05:00.0000000+00:00"}]}}
+```
+
+Answer it with a new run of the same thread that carries one `resume` entry — `approved: false`, or
+`"status":"cancelled"`, is a no:
+
+```json
+{ "threadId": "t-1", "runId": "r-2", "messages": [],
+  "resume": [ { "interruptId": "<actionId>", "status": "resolved", "payload": { "approved": true } } ] }
+```
+
+The turn goes on in that run (`RUN_STARTED` with `r-2`, the text, `RUN_FINISHED`). The resume only answers: the
+action that runs is the one the model asked for, with the model's arguments — a tool call or arguments sent back by
+the client are not read.
+
+With the SDK's `AGUIChatClient`, the answer is a user message with an `InterruptResponseContent` whose `Payload` is
+`{"approved": true}` (or `false`), sent with `ChatOptions` whose `ConversationId` is the thread: without it the client
+starts a new thread, and the answer gets `404`.
+
+| Answer | When |
+|---|---|
+| `400` | `resume` is not one entry with `interruptId`, `status` and, for `resolved`, `payload.approved` true or false; or it has another key |
+| `401` / `403` | The confirmation was raised for a signed-in user, and the resume is anonymous / from another user |
+| `404` | Nothing of this thread waits for that `interruptId`: it was answered already, the window passed, or it was never raised |
+| `409` | A new run of a thread whose confirmation waits for its answer, or of a thread with a run in progress |
+
+`POST /mentor/approve` does not answer a confirmation raised over AG-UI (`404`): only its resume does. An
+anonymous caller answers with its `interruptId` and its `threadId`.
+
+**How long a confirmation waits.** `ResumeWindow` (5 minutes by default; `expiresAt` in the interrupt). Past it the
+turn stops, the action does not run, a late resume gets `404` and the thread is free again. When `ConfirmationTimeout`
+is set and shorter, it ends the wait first, as a no. A client that goes away
+before the interrupt stops the turn; after the interrupt, the turn waits for the resume whatever happens to the connection.
+
+| `MentorAgUiOptions` | Default | |
+|---|---|---|
+| `ThreadIdleTimeout` | 20 minutes | A thread with no run for this long is closed; the next run on its `threadId` starts a new conversation |
+| `MaxThreadsPerCaller` | 5 | Past it the thread that waited longest closes; `429` when every thread of the caller has a run in progress |
+| `ResumeWindow` | 5 minutes | How long a confirmation waits for its resume. Must be greater than zero |
+
 ---
 
 ## Recipes in React, Angular and other front ends
@@ -1238,7 +1330,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
 
 ```html
 <script type="module">
-  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.7.0';
+  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.8.0';
 
   const connection = new signalR.HubConnectionBuilder()
     .withUrl('https://api.example.com/mentor-hub', { accessTokenFactory: () => token() })
@@ -1282,7 +1374,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
   The script has the CORS of the hub: the host's `app.UseCors(...)` (see [CORS](#cors--required-for-cross-origin-clients)),
   and a `RequireCors` given to `configureTransports`. It is served to anyone, also when the hub requires a user: it is
   the library's code, and a browser loads a module without the front end's token.
-- **The cache.** The address with the package's version (`?v=1.7.0`) is cached for a year; any other is checked with
+- **The cache.** The address with the package's version (`?v=1.8.0`) is cached for a year; any other is checked with
   the server each time. Change the `?v=` with the package.
 - **The assistant turned off.** When the application turns its assistant off (an `IMentorAssistantStatus` registered
   in the server), `mentor.assistantIsOn()` is `false`: read with `GetAssistantStatus` when `attach` runs and at every
@@ -1325,14 +1417,16 @@ anything else, so here is what each endpoint exposes and what to do about it.
 | `GET`/`POST /mentor/session` | — | Nothing: owner-only, same rule | *(enforced)* |
 | `GET /mentor/admin/metrics` | — | Nothing, when `DashboardRole` is set; with an `IMentorTenantResolver`, an administrator reads only their own tenant's figures | `DashboardRole` |
 | `GET /mentor/tour` | ✅ | Read the tour — public screen names and the descriptions of the actions that need no role, identical for every user, no counts and no per-user data. Deliberate | — |
+| `POST /mentor/ag-ui` *(if mapped)* | ✅ | Run turns — **your model spend**. Only a signed-in caller keeps a thread; the application logs a warning at start when the endpoint has no authorization | `MapMentorAgentAgUi().RequireAuthorization()` |
 | `/mcp` *(if mapped)* | ✅ | Call every **ungated** `[MentorAction]` as an MCP tool (gated actions are withheld there) | `MapMentorAgentMcp(configure: ...)` |
 | `/a2a` + `/.well-known/agent-card.json` *(if mapped)* | ✅ | Run A2A tasks against your assistant (**your model spend**) and read the agent card | `MapMentorAgentA2A(configure: ...)` |
 
-MCP and A2A are mapped by their own calls, so `configureTransports` does not reach them. Both take the same kind of convention callback:
+MCP, A2A and AG-UI are mapped by their own calls, so `configureTransports` does not reach them. MCP and A2A take the same kind of convention callback; `MapMentorAgentAgUi()` returns the endpoint's builder:
 
 ```csharp
 app.MapMentorAgentMcp(configure: e => e.RequireAuthorization());
 app.MapMentorAgentA2A(configure: e => e.RequireAuthorization());   // applied to /a2a and the agent card
+app.MapMentorAgentAgUi().RequireAuthorization();
 ```
 
 ### Requiring authentication on the transports
@@ -1956,7 +2050,7 @@ are the reason the assistant can navigate, delegate and remember without you wir
 | `navigate_to` | Always (useful only with at least one `[MentorPage]`) | The assistant asks the client to change page. Over SignalR this surfaces as the **`NavigationRequested`** event, over SSE as a **`navigation`** frame — *your* client decides how to route (React Router, Angular Router, MAUI Shell) |
 | `route_to_specialist` | At least one `[MentorAgent]`, agent-source agent (e.g. `Novior.MentorAgent.Declarative`) or `RemoteAgents` entry | `route_to_specialist(request, specialist?)`: hands the turn to a Level-2 specialist or a remote A2A agent through the handoff workflow and returns the specialist's words, or `NOT DELEGATED` / `DELEGATION FAILED`. On a host with `RemoteAgents` the answer opens with a note saying whether it is this application's data or the remote system's |
 | `{action_name}` | A client registered UI actions for the current page | One tool per registered action, injected per call, visible only while that page is active |
-| `remember` / `forget_all` | `UseMemoryContext = true` | Saves a durable fact about the user, or clears their memory on request. With `MemoryAutoCapture` the writer runs after the turn instead and `remember` is omitted — except on Path B without a `ClassifierChatClient`, where `remember` is the writer |
+| `remember` / `forget_all` | `UseMemoryContext = true` | Saves a durable fact about the user, or clears their memory on request. With `MemoryAutoCapture` the writer runs after the turn instead and `remember` is omitted — except on Path B without a `ClassifierChatClient`, where `remember` is the writer. `forget_all` is not offered to a task from another agent, over A2A (BUG-311) |
 | `load_skill` | `EnableSkills = true` | Loads the full instructions of a skill on demand, instead of paying for them on every turn |
 | `read_skill_resource` | `EnableSkills = true` + a skill has resource files | Reads one resource file attached to a skill |
 
@@ -2065,6 +2159,9 @@ waiting for it any more — it was answered already, nobody answered it within `
 was stopped, or the connection that raised it
 has closed (a connection's turn ends with it). `401` / `403`: the caller is not the connection's
 principal. A `404` is not a fault: close the dialog.
+
+Over AG-UI a confirmation is an interrupt of the run, answered by a resume — not by `/mentor/approve`: see
+[Option C — AG-UI](#option-c--ag-ui).
 
 ### What triggers a confirmation
 
@@ -2887,6 +2984,7 @@ With an absolute `HubUrl` like this one, the WASM client also sends confirmation
 | `RequiresConfirmation` | Shows a confirmation banner before executing. Use for destructive or irreversible operations |
 | `RequiresConfirmationDeclared` | Read-only, not set in the attribute: `true` when the attribute writes `RequiresConfirmation`, true or false. It tells an action that declares nothing, which asks with `RequireConfirmationForWrites` on, from one that declares `RequiresConfirmation = false`, which does not: `RequiresConfirmation` reads `false` for both |
 | `ReadOnly` | Declares that the action only reads — it changes no data. MentorAgent takes your word for it: the action is published to MCP clients with `readOnlyHint`, which some clients take as leave to skip their own confirmation — so a write declared `ReadOnly` by mistake runs from them with nobody asked — and with `RequireLookupForRecordQuestions` on it is one the assistant may be required to call before answering a question about a value of your records. Ignored when the action also needs confirmation. Declare `[Description]` methods by name with `options.IsReadOnlyAction` |
+| `ReadsUntrustedContent` | Declares that what the action returns is content the application does not control — an e-mail, a customer's message, a page fetched from the web. With `ConfirmWritesAfterUntrustedContent` on, once it has been called every action that writes asks for confirmation for the rest of the conversation (see *Confirmation dialogs* in the MentorAgent README). Declare `[Description]` methods by name with `options.IsUntrustedContentAction` |
 | `RequiredRoles` | ASP.NET Core identity roles: the caller needs **any one** of them (not all), must be authenticated. On the hub, `/mentor/chat` and A2A the user is the request's caller; in a Blazor circuit, the one the host's `AuthenticationStateProvider` reports. The model of the coordinator, and of a specialist, team member or agent source that holds the action, is offered it only in a turn whose user holds one of the roles. Empty = no role check |
 | `ProactiveHint` | Appended to the tool's description as `Guidance: <hint>` for the assistant's own tools (coordinator, specialists, team members) — not on the MCP server surface, and not used by semantic tool filtering |
 | `NavigateTo` | URL the AI navigates to automatically after successful execution |
@@ -3248,6 +3346,9 @@ first connection.
 | `RateLimitWindowSecs` | `int` | `60` | Rate limiting window in seconds |
 | `RequireConfirmation` | `bool` | `true` | On/off for the confirmation dialogs of your actions, MCP-client servers and `RequiresApproval`. A hosted MCP server's approvals (`RequireApproval`, `AlwaysRequireApprovalTools`) still show the banner |
 | `RequireConfirmationForWrites` | `bool` | `true` | A `[MentorAction]` declaring neither `ReadOnly = true` nor `RequiresConfirmation` asks for confirmation, so it is also withheld from `/mcp` and the A2A card. `[Description]`-only methods are not covered. `false` = the rc.14 behaviour |
+| `ConfirmWritesAfterUntrustedContent` | `bool` | `false` | Once the conversation has read content from a source the application does not control (an MCP server's tool, a remote agent, the web search, an action declared `ReadsUntrustedContent`), every action that writes asks for confirmation, for the rest of the conversation; reads never ask. Reason `untrusted-content`; refused with `RequireConfirmation` off |
+| `IsTrustedContentSource` | `Func<string, bool>?` | `null` | The MCP servers and remote agents, by name, that `ConfirmWritesAfterUntrustedContent` trusts |
+| `IsUntrustedContentAction` | `Func<string, bool>?` | `null` | The actions, by name, whose result `ConfirmWritesAfterUntrustedContent` treats as untrusted content |
 | `HitlMode` | `MentorHitlMode` | `Blocking` | `Blocking` (MentorAgent's flow) or `Native` (AF `ApprovalRequiredAIFunction`). Same client protocol either way — see [HITL](#hitl--confirming-actions). A later call of a model response with an id the response or the conversation already holds gets the next free `<id>_n` before the function-invoking client sees it, so two calls of one id no longer break the conversation (BUG-225). |
 | `IsReadOnlyAction` | `Func<string, bool>?` | `null` | Declares by tool name the actions that only read — same as `[MentorAction(ReadOnly = true)]`, for `[Description]` methods or central declaration. Published to MCP clients as `readOnlyHint`, which some clients take as leave to skip their own confirmation; the actions `RequireLookupForRecordQuestions` may require. A confirmation-gated tool is never read-only |
 | `RequiresApproval` | `Func<string, bool>?` | `null` | Forces approval for a tool **by name** — the way to gate MCP tools and skills you don't own. Asked again on every call and on every `tools/list` and `tools/call`: keep it a cheap, pure function of the name |

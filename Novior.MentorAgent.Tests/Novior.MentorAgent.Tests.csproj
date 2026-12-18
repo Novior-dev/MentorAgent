@@ -33,12 +33,15 @@
          wire — its tools, its tool_choice, where ChatOptions.Instructions lands among the messages — is the
          provider client's mapping, which no fake IChatClient can show (story 526). Same version as
          Microsoft.Extensions.AI in the library. Test-project only. -->
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
     <!-- Story 749: the chat clients of Anthropic and Google, over the recordings of their HTTP exchanges (Providers/).
          Mistral is reached with the OpenAI client above, on its compatible endpoint. Test-project only: the library
          takes no provider's dependency, and its users choose theirs. -->
     <PackageReference Include="Anthropic" Version="13.3.0" />
     <PackageReference Include="Google.GenAI" Version="1.27.0" />
+    <!-- Story 1326: the AG-UI test client (with AGUI.Formatting), which checks the order of the events a run sends.
+         Test-project only: the library references AGUI.Abstractions alone. -->
+    <PackageReference Include="AGUI.Client" Version="1.0.1" />
     <!-- Story 1638, slice B: a recipe reaches a row of a virtualized QuickGrid in the interactive test page. Test-project
          only: the library does not reference it. GeneratePathProperty: the host of the tests serves its JS module. -->
     <PackageReference Include="Microsoft.AspNetCore.Components.QuickGrid" Version="10.0.16" GeneratePathProperty="true" />
@@ -64,6 +67,14 @@
     <ProjectReference Include="..\Novior.MentorAgent.Server\Novior.MentorAgent.Server.csproj" />
     <ProjectReference Include="..\Novior.MentorAgent.Blazor\Novior.MentorAgent.Blazor.csproj" />
     <ProjectReference Include="..\Novior.MentorAgent.Scanner\Novior.MentorAgent.Scanner.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Story 1557: the analyzers run on code the tests compile (Analyzers\AnalyzerHarness.cs), with the compiler of the
+         SDK the library builds with (5.0.0 for .NET 10). The analyzers are built on 4.5.0 and run in every compiler after
+         it; the fixtures of the rules they are compared with are written in C# 12 and later. -->
+    <ProjectReference Include="..\Novior.MentorAgent.Analyzers\Novior.MentorAgent.Analyzers.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
   </ItemGroup>
 
   <!-- Story 1635, slice B: the package's own targets embed a manifest of the pages in this assembly, as they do in an

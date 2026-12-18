@@ -26,6 +26,12 @@ or SSE; AI assistants and other agents reach the same tools over MCP and A2A.
 **Requirements:** .NET 10, and a model behind an `IChatClient` (Microsoft.Extensions.AI): Azure OpenAI, OpenAI,
 Ollama, any provider that offers one.
 
+[![Open in GitHub Codespaces](https://img.shields.io/badge/Open%20in-GitHub%20Codespaces-blue?logo=github)](https://codespaces.new/Novior-dev/MentorAgent?quickstart=1)
+
+Try the [demo](https://github.com/Novior-dev/MentorAgent/tree/main/demo) in your browser with nothing installed: the
+button opens it in GitHub Codespaces. The codespace runs on your own GitHub account, and its hours count against your
+Codespaces quota.
+
 ## What it adds to Microsoft Agent Framework
 
 MentorAgent is built on Microsoft Agent Framework, which gives agents, workflows and the protocols. MentorAgent adds

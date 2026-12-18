@@ -5,7 +5,7 @@ Development-time scan of a Blazor application's pages for the AutoMentor of Novi
 Reference it in Debug only, and register it under `#if DEBUG`, next to `AddMentorAgent()` with the AutoMentor on:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.7.0" Condition="'$(Configuration)' == 'Debug'" />
+<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.8.0" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
 ```csharp

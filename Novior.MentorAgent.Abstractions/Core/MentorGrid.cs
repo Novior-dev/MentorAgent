@@ -220,6 +220,8 @@ internal sealed class MentorGrid
         throw new InvalidOperationException(outcome.Reason switch
         {
             "no-row" => $"No row of the grid '{Name}' has the {Key.Name} '{steps[0].Value}' in the page, after its filter and scrolling. Nothing was opened.",
+            // BUG-310: the page did not answer the filter in time, which says nothing of the row.
+            "no-answer" => $"The grid '{Name}' did not answer its filter for the {Key.Name} '{steps[0].Value}' within 5 seconds: the row may be there. Nothing was opened.",
             "excluded" => $"The grid '{Name}' is not one the assistant reads. Nothing was opened.",
             var reason => $"The row of the grid '{Name}' was not opened: a part of the grid is {reason ?? "missing"} in the page.",
         });

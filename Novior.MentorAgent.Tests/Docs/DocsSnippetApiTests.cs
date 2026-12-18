@@ -185,6 +185,7 @@ public sealed class DocsSnippetApiTests(ITestOutputHelper output)
             typeof(Novior.MentorAgent.Declarative.MentorDeclarativeOptions),
             typeof(Novior.MentorAgent.Scanner.MentorUiScannerOptions),
             typeof(Novior.MentorAgent.Abstractions.Interfaces.MentorGridOptions),   // story 1319 B: o.Filter = false
+            typeof(Novior.MentorAgent.Server.Endpoints.MentorAgUiOptions),         // AG-UI: o.ResumeWindow = ...
         ];
 
         var names = optionTypes

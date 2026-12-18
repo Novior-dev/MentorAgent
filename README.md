@@ -34,13 +34,18 @@ Ollama, any provider that offers one.
 
 **Website:** [mentoragent.net](https://mentoragent.net) · **Documentation:** [docs.mentoragent.net](https://docs.mentoragent.net) · **Blog:** [mentoragent.net/blog](https://mentoragent.net/blog)
 
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/Novior-dev/MentorAgent?quickstart=1)
+
+Try the [demo](demo/) in your browser with nothing installed: the button opens it in GitHub Codespaces. The codespace
+runs on your own GitHub account, and its hours count against your Codespaces quota.
+
 ## What it adds to Microsoft Agent Framework
 
 MentorAgent is built on Microsoft Agent Framework, which gives agents, workflows and the protocols. MentorAgent adds
 what an application needs around them: roles declared on each method and checked on every call, a confirmation
 before an action changes data, a ready-made chat widget for Blazor and MAUI, and the same methods served over MCP
 and A2A under the same rules. It builds on `Microsoft.Agents.AI` and `Microsoft.Agents.AI.Workflows` 1.28.0 and
-`Microsoft.Extensions.AI` 11.0.1, and uses their types as they are, with no fork and no change: you give it the
+`Microsoft.Extensions.AI` 11.1.0, and uses their types as they are, with no fork and no change: you give it the
 `IChatClient` or the `AIAgent` you already have. More in
 [MentorAgent and Microsoft Agent Framework](https://mentoragent.net/blog/mentoragent-and-microsoft-agent-framework).
 

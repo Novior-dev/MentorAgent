@@ -232,4 +232,78 @@ public sealed class BrowserStopTests
         if (OperatingSystem.IsWindows())
             browser.Job!.IsClosed.Should().BeTrue("the job closes also when the stop fails");
     }
+
+    [Fact]
+    [Trait("Rule", "page.scan-browser")]
+    public void A_profile_whose_file_a_helper_out_of_the_job_holds_is_deleted_once_the_helper_is_gone()
+    {
+        // BUG-309: on a busy machine the browser could start its helpers before it was put in its job, and they stayed out
+        // of it; the browser's sandbox does not let them be put in it afterwards. The profile waited only for the job's
+        // processes, was tried for 5 seconds, and stayed while such a helper still held a file of it. Here the helper is
+        // started before its parent is put in the job, and holds its file for 10 seconds; its parent is killed at once.
+        if (!OperatingSystem.IsWindows()) return;
+        var profile = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mentor-profile-test-" + Guid.NewGuid().ToString("N"))).FullName;
+        var file = Path.Combine(profile, "Cookies");
+        var hold = "$f = [IO.File]::Open('" + file + "', 'OpenOrCreate', 'ReadWrite', 'None'); Start-Sleep -Seconds 10; $f.Close()";
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(hold));
+        using var parent = Process.Start(new ProcessStartInfo("cmd.exe",
+            "/c start \"\" /b powershell -NoProfile -NonInteractive -EncodedCommand " + encoded + " & set /p go=")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+        })!;
+        BrowserTree? tree = null;
+        try
+        {
+            bool Held()
+            {
+                if (!File.Exists(file)) return false;
+                try
+                {
+                    using var _ = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    return false;
+                }
+                catch (IOException)
+                {
+                    return true;
+                }
+            }
+            var waited = Stopwatch.StartNew();
+            while (!Held() && waited.Elapsed < TimeSpan.FromSeconds(30)) Thread.Sleep(50);
+            Held().Should().BeTrue("the helper holds the file");
+
+            var job = BrowserJob.TryContain(parent);
+            job.Should().NotBeNull("Windows puts the process in a job");
+            tree = BrowserTree.Of(parent);
+            tree.ProcessIds.Should().NotBeEmpty("the helper runs").And.NotIntersectWith(job!.ProcessIds(),
+                "the helper was started before its parent was put in the job");
+
+            parent.Kill();   // the parent only: the helper, out of the job, runs on
+            parent.WaitForExit(10_000).Should().BeTrue();
+
+            CdpBrowser.EndAndDelete(job, profile, parent, tree);
+
+            Directory.Exists(profile).Should().BeFalse("the profile waits for the helper out of the job to be gone, then goes");
+        }
+        finally
+        {
+            foreach (var id in tree?.ProcessIds ?? [])
+            {
+                try
+                {
+                    using var helper = Process.GetProcessById(id);
+                    helper.Kill();
+                    helper.WaitForExit(10_000);
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+                {
+                    // ended already
+                }
+            }
+            tree?.Dispose();
+            if (!parent.HasExited) parent.Kill(entireProcessTree: true);
+            if (Directory.Exists(profile)) Directory.Delete(profile, recursive: true);
+        }
+    }
 }

@@ -535,24 +535,32 @@ public sealed class RoutePagesTests
         return host;
     }
 
+    /// <summary>
+    /// The browser says it went to the page <paramref name="ms"/> later, as Blazor Server's LocationChanged does after
+    /// NavigateTo. On a thread of its own: through the thread pool, which a full gate keeps busy with other tests, it could
+    /// answer after navigate_to's 2 seconds, a slow machine and not a slow browser (BUG-308, again in the 1.8.0 gate).
+    /// </summary>
+    private static void BrowserShowsLater(MentorHostFixture host, int ms) =>
+        host.Get<IMentorStateService>().OnNavigationRequested += url => new Thread(() =>
+        {
+            Thread.Sleep(ms);
+            host.Navigation.Arrive(url);
+        }) { IsBackground = true }.Start();
+
     [Fact]
     public async Task Navigating_to_a_page_from_the_routes_with_a_recipe_waits_for_the_browser_so_the_next_request_offers_its_recipe()
     {
         await using var host = RecipeHost();
-        // The browser says it went there a moment later, as Blazor Server's LocationChanged does after NavigateTo.
-        host.Get<IMentorStateService>().OnNavigationRequested += url => _ = Task.Run(async () =>
-        {
-            await Task.Delay(300);
-            host.Navigation.Arrive(url);
-        });
+        BrowserShowsLater(host, 300);
         host.Chat!.CallTool("navigate_to", new { url = "/r/grid" }).Say("Here is the grid.");
 
         await host.RunTurnAsync("open the grid");
 
+        // First: a red that is the wait's time says so, not "the recipe of the page left" (BUG-308).
+        host.Logs.HasWarning("did not show").Should().BeFalse(host.Logs.WarningText);
         host.Chat.Calls[0].ToolNames.Should().Contain("create_order").And.NotContain("open_grid_order");
         host.Chat.Calls[1].ToolNames.Should().Contain("open_grid_order").And.NotContain("create_order",
             "the next request offers the recipe of the page reached, not those of the page left");
-        host.Logs.HasWarning("did not show").Should().BeFalse(host.Logs.WarningText);
     }
 
     [Fact]

@@ -27,15 +27,16 @@ compatible.
 - Only the latest minor version gets fixes. They ship in its patch versions, built from its release branch and
   grouped: one patch for a set of defects, not one for each. A security fix ships as soon as it is ready.
 - Every fix of a patch is also in the next minor version.
-- Earlier minor versions get no more fixes, security fixes included: upgrade to the latest one, which is always
-  compatible, because every package is checked against the public API of the last published version before it is
-  released.
+- Earlier minor versions get no more fixes, security fixes included: upgrade to the latest one, which is compatible
+  in its public API, because every package is checked against the public API of the last published version before
+  it is released. A change of behaviour that a feature needs is marked **Breaking** in its section of `CHANGELOG.md`,
+  with what to check before upgrading.
 - A new major version will state its support window when it is released.
 - Release candidates and previews get no fixes.
 
 | Version | Fixes |
 |---|---|
-| 1.7.x (latest minor) | ✅ Every fix |
+| 1.8.x (latest minor) | ✅ Every fix |
 | Earlier minor versions | ❌ Upgrade to the latest minor version, which is compatible |
 | Release candidates and previews | ❌ |
 

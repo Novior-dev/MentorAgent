@@ -89,7 +89,8 @@ public sealed class DelegatedDeclineTests
             ToolResult("c1", MentorUtils.ToolSuccess("updated")),
             Says("Customer 3 is now on Premium."));
 
-        result.Should().Be("Customer 3 is now on Premium.");
+        result.Should().Be("Customer 3 is now on Premium.\n\n" + MentorOrchestrator.OwnToolsNote,
+            "the note on the coordinator's own tools follows every local answer (BUG-306)");
     }
 
     // ── Something else ran beside it ────────────────────────────────────────────

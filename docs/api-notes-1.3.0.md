@@ -1,5 +1,10 @@
 # Novior.MentorAgent 1.3.0 — API notes for the release candidate
 
+> **Historical.** These are the notes for the 1.3.0 candidate, kept as they were: the counts and rules below are
+> those of 1.3.0. The current rules are in [ACTION-RULES.md](../ACTION-RULES.md), and the run-time promises in the
+> package README: [YAML agents](../Novior.MentorAgent/README.md#declarative-agents-yaml) and
+> [the options that may change while it runs](../Novior.MentorAgent/README.md#changing-options-while-the-application-runs).
+
 These notes are for the teams that test the 1.3.0 candidate before it is published. They cover three things the
 release promises: the rules that decide which methods become actions, how YAML agents are loaded while the
 application runs, and which options may be changed while it runs. Each one points to where the promise is written

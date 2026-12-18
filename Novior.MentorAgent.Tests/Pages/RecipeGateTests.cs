@@ -306,6 +306,7 @@ public sealed class RecipeGateTests
     [Theory]
     [Trait("Rule", "recipe.element-missing")]
     [InlineData("no-row")]
+    [InlineData("no-answer")]
     [InlineData("no-option")]
     [InlineData("hidden")]
     [InlineData("disabled")]
@@ -328,6 +329,22 @@ public sealed class RecipeGateTests
         host.Get<MentorRecipeRegistry>().IsOff("create_order").Should().BeFalse();
         (await host.RunTurnAsync("hello")).Should().BeNull();
         host.Chat.LastCall!.ToolNames.Should().Contain("create_order", "the recipe works: the value, the page or the user stopped it");
+    }
+
+    [Fact]
+    [Trait("Rule", "recipe.element-missing")]
+    public async Task A_run_whose_page_did_not_answer_its_filter_tells_the_model_that_the_row_may_be_there()
+    {
+        // BUG-310: "the element is no-answer" would read as a row that is not there.
+        var (host, runner, _) = Host(CreateOrder());
+        await using var _host = host;
+        runner.Answer = new(false, 0, "no-answer");
+        host.Chat!.CallTool("create_order", Order).Say("It did not work.");
+
+        (await host.RunTurnAsync("order 3 for Anna")).Should().BeNull();
+
+        ToolResult(host).Should().Contain("the page did not answer its filter within 5 seconds")
+            .And.Contain("whether the row is there is not known").And.NotContain("the element is");
     }
 
     [Fact]

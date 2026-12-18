@@ -90,6 +90,17 @@ public class RoleRuleActions
     public string ApproveRuleRefund() => "approved";
 }
 
+// ── confirm.after-untrusted-content ────────────────────────────────────────────────────────────────
+
+public class UntrustedReaderRuleActions
+{
+    [MentorAction(Description = "Reads the latest message a customer wrote", ReadOnly = true, ReadsUntrustedContent = true)]
+    public string ReadCustomerMessage() => "message";
+
+    [MentorAction(Description = "Reads the order list the application keeps", ReadOnly = true)]
+    public string ReadOwnOrderList() => "orders";
+}
+
 // ── kind.one-per-class and kind.page-is-separate ───────────────────────────────────────────────────
 
 [MentorTeam(Name = "Team Over Agent", Description = "A class marked as a team and as an agent")]

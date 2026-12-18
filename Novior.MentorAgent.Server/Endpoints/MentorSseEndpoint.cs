@@ -47,7 +47,7 @@ public static class MentorSseEndpoint
     /// leaves a JavaScript client reading <c>"Kind": 1</c> — a value whose meaning silently changes
     /// the day an enum member is inserted.
     /// </summary>
-    private static readonly JsonSerializerOptions FrameJson = new(JsonSerializerDefaults.Web)
+    internal static readonly JsonSerializerOptions FrameJson = new(JsonSerializerDefaults.Web)
     {
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
@@ -101,8 +101,10 @@ public static class MentorSseEndpoint
     /// <c>cors</c> requests from another origin, which the host's CORS policy already governs.
     /// <c>Origin</c> is not checked: a top-level GET does not send it.
     /// </para>
+    ///
+    /// <para>The AG-UI endpoint (story 1326) runs the same check, first, under its own name in the log.</para>
     /// </summary>
-    private static async Task<bool> RefuseCrossSiteRequestAsync(HttpContext ctx)
+    internal static async Task<bool> RefuseCrossSiteRequestAsync(HttpContext ctx, string channel = "SSE")
     {
         var site = ctx.Request.Headers["Sec-Fetch-Site"].ToString();
         if (!site.Equals("cross-site", StringComparison.OrdinalIgnoreCase) &&
@@ -118,8 +120,8 @@ public static class MentorSseEndpoint
         ctx.RequestServices.GetRequiredService<ILoggerFactory>()
             .CreateLogger(typeof(MentorSseEndpoint).FullName!)
             .LogWarning(
-                "[MentorAgent:SSE] chat.cross-site-refused: {Method} from Sec-Fetch-Site={Site}, Sec-Fetch-Mode={Mode} — refused before the turn.",
-                ctx.Request.Method, site.ToLowerInvariant(), KnownFetchMode(mode));
+                "[MentorAgent:{Channel}] chat.cross-site-refused: {Method} from Sec-Fetch-Site={Site}, Sec-Fetch-Mode={Mode} — refused before the turn.",
+                channel, ctx.Request.Method, site.ToLowerInvariant(), KnownFetchMode(mode));
 
         ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
         ctx.Response.ContentType = "text/plain; charset=utf-8";

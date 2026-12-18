@@ -11,9 +11,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Novior.MentorAgent" Version="1.7.0" />
+    <PackageReference Include="Novior.MentorAgent" Version="1.8.0" />
     <!-- MentorAgent does not bring a provider SDK: the application references the one it uses. -->
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
   </ItemGroup>
 
 </Project>

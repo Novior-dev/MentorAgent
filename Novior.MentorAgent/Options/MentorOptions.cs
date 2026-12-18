@@ -263,7 +263,7 @@ public sealed class MentorOptions
     /// Enables contextual memory — the Mentor remembers preferences and actions
     /// across different sessions. One writer saves the facts: the post-turn extraction of
     /// <see cref="MemoryAutoCapture"/> when it can run, else the "remember" tool. The "forget_all"
-    /// tool clears them.
+    /// tool clears them; a task from another agent, over A2A, is not offered it.
     ///
     /// ⚠️ IMPORTANT — userId and data isolation:
     /// - With authentication configured: each user has their own isolated memory, keyed by the
@@ -354,7 +354,8 @@ public sealed class MentorOptions
     /// dropped (saving per-call tokens). That holds on <b>Path B</b> too (a pre-built
     /// <see cref="Agent"/>) when a <see cref="ClassifierChatClient"/> is set. With a pre-built agent
     /// and no classifier, auto-capture cannot run, so the <c>remember</c> tool is kept as the
-    /// fallback writer. The build log names the writer. The <c>forget_all</c> tool is always available.
+    /// fallback writer. The build log names the writer. The <c>forget_all</c> tool is always available,
+    /// except to a task from another agent, over A2A.
     ///
     /// Cost: one lightweight model call per user message, to the classifier when there is one. Set to
     /// <see langword="false"/> to opt out and go back to the tool-based writing (cheaper, but the
@@ -1518,6 +1519,74 @@ public sealed class MentorOptions
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Startup)]
     public bool RequireConfirmationForWrites { get; set; } = true;
+
+    /// <summary>
+    /// Once the conversation has read content from a source the application does not control, every action that writes
+    /// asks for confirmation, including those declared <c>RequiresConfirmation = false</c> and the methods marked with
+    /// <c>[Description]</c> alone. Actions that only read (<c>ReadOnly = true</c>, <see cref="IsReadOnlyAction"/>, an
+    /// MCP tool its server marks <c>readOnlyHint</c>) never ask for it. Default: false.
+    /// <para>
+    /// The sources are: a tool of an MCP server the application consumes (<see cref="McpServers"/>) or that the provider
+    /// runs (<see cref="HostedMcpServers"/>); the answer of a remote agent, from <see cref="RemoteAgents"/> or declared
+    /// remote by an agent source; the provider's web search (<see cref="MentorHostedTools.WebSearch"/>, named
+    /// <c>web-search</c>); and an action of the application declared to return such content
+    /// (<c>[MentorAction(ReadsUntrustedContent = true)]</c>, <see cref="IsUntrustedContentAction"/>), named after the
+    /// action.
+    /// </para>
+    /// <para>
+    /// An instruction hidden in an e-mail or a web page that a tool reads can lead the model to call an action that
+    /// writes. With this on, such a call waits for the user's confirmation, and its decision says why
+    /// (<see cref="Abstractions.Models.MentorActionReasons.UntrustedContent"/>, with the source in <c>Detail</c>).
+    /// Recommended when the application consumes MCP servers or remote agents, or reads e-mails, messages or pages
+    /// written by others.
+    /// </para>
+    /// <para>
+    /// It lasts for the conversation, not only for the turn: what was read stays in the history the model reads in the
+    /// next turns. A new conversation starts unexposed. A task from another agent has nobody to confirm, so such a
+    /// write is refused there (<c>nobody-to-confirm</c>). With <see cref="RequireConfirmation"/> off nobody can be
+    /// asked either, so such a write is refused (<c>untrusted-content</c>, outcome <c>Denied</c>), and a warning at
+    /// startup says so. Sources the application trusts are left out with <see cref="IsTrustedContentSource"/>.
+    /// </para>
+    /// <para>
+    /// The answer of an agent of <see cref="RemoteAgents"/> exposes the conversation as soon as it arrives. The answer
+    /// of an agent a source built and declared remote does so only when the delegation returns: a specialist that
+    /// writes after it within the same delegation is not asked.
+    /// </para>
+    /// <para>
+    /// UI actions of the page are not covered: a page registers a UI action with a name, a description and a handler,
+    /// and nothing tells one that only selects or opens from one that changes data, so covering them would ask for every
+    /// click the assistant makes. A UI action that changes data should call an action of the application, which is
+    /// covered, or be confirmed by an <c>IMentorActionPolicy</c>.
+    /// </para>
+    /// </summary>
+    [MentorOptionReadAt(MentorOptionReadAt.Startup)]
+    public bool ConfirmWritesAfterUntrustedContent { get; set; }
+
+    /// <summary>
+    /// The sources of content the application trusts, by name: an MCP server's <see cref="Models.MentorMcpServer.Name"/>
+    /// or a remote agent's <see cref="Models.MentorRemoteAgent.Name"/>. What a trusted source returns does not make
+    /// <see cref="ConfirmWritesAfterUntrustedContent"/> ask. Must be a pure function of the name.
+    /// <see langword="null"/> (default) = no source is trusted.
+    /// <code>
+    /// options.IsTrustedContentSource = name => name == "warehouse";
+    /// </code>
+    /// </summary>
+    [MentorOptionReadAt(MentorOptionReadAt.Startup)]
+    public Func<string, bool>? IsTrustedContentSource { get; set; }
+
+    /// <summary>
+    /// The actions of the application, by name, whose result is content the application does not control — an e-mail,
+    /// a customer's message, a page fetched from the web — as <c>[MentorAction(ReadsUntrustedContent = true)]</c>
+    /// declares, for the methods marked only with <c>[Description]</c> or to declare them by convention. Once one has
+    /// been called, <see cref="ConfirmWritesAfterUntrustedContent"/> makes every action that writes ask, and the
+    /// decision names the action as the source. A predicate that throws counts as yes, with a warning.
+    /// <see langword="null"/> (default) = only the attribute declares it.
+    /// <code>
+    /// options.IsUntrustedContentAction = name => name is "read_inbox" or "get_ticket_messages";
+    /// </code>
+    /// </summary>
+    [MentorOptionReadAt(MentorOptionReadAt.Startup)]
+    public Func<string, bool>? IsUntrustedContentAction { get; set; }
 
     // ── Storage ──────────────────────────────────────────────────────────────────
 

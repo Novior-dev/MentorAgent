@@ -291,7 +291,7 @@ In `MainLayout.razor` (or `App.razor`):
 <ChatWidget />
 ```
 
-That's it. The widget injects its own CSS and JS automatically — no changes to `App.razor` or `_Host.cshtml` are required. Only `ChatWidget` does this: a surface composed from the package's components without `ChatWidget` must add the `<link>` to `_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0` and the `<script>` for `_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0` itself, or it renders unstyled and voice, paste and drag-and-drop stay off. The `?v=` is the version of the package you install: change it when you upgrade.
+That's it. The widget injects its own CSS and JS automatically — no changes to `App.razor` or `_Host.cshtml` are required. Only `ChatWidget` does this: a surface composed from the package's components without `ChatWidget` must add the `<link>` to `_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.8.0` and the `<script>` for `_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.8.0` itself, or it renders unstyled and voice, paste and drag-and-drop stay off. The `?v=` is the version of the package you install: change it when you upgrade.
 
 > **The widget must be interactive.** In a Blazor Web App make the app interactive as a whole — `<Routes @rendermode="InteractiveServer" />` in `App.razor` (the template's *Interactivity location: Global*). In a layout that renders statically, `<ChatWidget />` shows its button and nothing happens when it is clicked. A page rendered statically has no circuit either, so it cannot register `IMentorPageContext` data or UI actions. For Auto / WebAssembly apps see [Blazor Server vs Blazor WASM](#blazor-server-vs-blazor-wasm).
 
@@ -506,6 +506,7 @@ MentorAgent discovers the service via `ScanAssemblies` and exposes its methods a
 | `RequiresConfirmation` | Shows a confirmation banner before executing. Use for destructive or irreversible operations |
 | `RequiresConfirmationDeclared` | Read-only, not set in the attribute: `true` when the attribute writes `RequiresConfirmation`, true or false. It tells an action that declares nothing, which asks with `RequireConfirmationForWrites` on, from one that declares `RequiresConfirmation = false`, which does not: `RequiresConfirmation` reads `false` for both |
 | `ReadOnly` | Declares that the action only reads — it changes no data. MentorAgent takes your word for it: the action is published to MCP clients with `readOnlyHint`, which some clients take as leave to skip their own confirmation — so a write declared `ReadOnly` by mistake runs from them with nobody asked — and with `RequireLookupForRecordQuestions` on it is one the assistant may be required to call before answering a question about a value of your records. Ignored when the action also needs confirmation. Declare `[Description]` methods by name with `options.IsReadOnlyAction` |
+| `ReadsUntrustedContent` | Declares that what the action returns is content the application does not control — an e-mail, a customer's message, a page fetched from the web. With `ConfirmWritesAfterUntrustedContent` on, once it has been called every action that writes asks for confirmation for the rest of the conversation ([Confirmation dialogs](#confirmation-dialogs)). Declare `[Description]` methods by name with `options.IsUntrustedContentAction` |
 | `RequiredRoles` | ASP.NET Core identity roles allowed to invoke the action — holding **any one** of them is enough (`["Manager", "Admin"]` means Manager *or* Admin). The user must be authenticated and an `AuthenticationStateProvider` must be registered, otherwise the call is refused. The model of the coordinator — or of the specialist, team member or agent source that holds the action — is offered it only in a turn whose user holds one of the roles, and the coordinator counts it among its actions only then; for everyone else it is left out, as from the MCP server's `tools/list`. Empty = no role check, accessible to everyone including anonymous users |
 | `ProactiveHint` | Guidance for the model on when or how to use the action. Appended to the tool's description as `Guidance: <hint>` for the assistant's own tools (coordinator, specialists, team members); not added on the MCP server surface, and ignored by semantic tool filtering (tools are matched on `name: description` without the hint) |
 | `NavigateTo` | URL the AI navigates to automatically after successful execution |
@@ -559,6 +560,22 @@ public void CancelOrder_StillRequiresApproval()
     => _options.RequiresApproval!("cancel_order").Should().BeTrue();
 ```
 
+#### Warnings when the application compiles
+
+From 1.8.0 the package carries analyzers that check the action rules where the code is written. Each one is a
+warning, never an error, and is switched off by its code in `.editorconfig`
+(`dotnet_diagnostic.MENTORAR001.severity = none`) or with `<NoWarn>$(NoWarn);MENTORAR001</NoWarn>`. They reach an
+application that references only Novior.MentorAgent.Server or Novior.MentorAgent.Declarative too. A project that
+treats warnings as errors stops building on such code until it is fixed or its code is switched off.
+
+| Code | Rule | Warns about |
+|---|---|---|
+| MENTORAR001 | `scan.public-instance-declared` | a `[MentorAction]` on a static or non-public method |
+| MENTORAR002 | `scan.concrete-classes` | a `[MentorAction]` on an interface, a struct, or an abstract class with no override to carry it |
+| MENTORAR003 | `fluent.method-must-exist` | an `Actions.Add` that stops the application when it starts |
+| MENTORAR004 | `kind.team-needs-members` | a `[MentorTeam]` with no public `[TeamMember]` property |
+| MENTORAR005 | `kind.one-per-class` | a class marked as more than one of team, agent and skill |
+
 ### Registering actions in code — `options.Actions`
 
 A method can become an action without an attribute: register it in `options.Actions`. It must be a public instance method of a class the application registers in its services. It is one of the coordinator's actions like a `[MentorAction]` method — named from the method in snake case, with the same roles, confirmations, default for writes, governor, `/mcp` and A2A card.
@@ -591,6 +608,7 @@ public sealed class StockActions   // no attribute
 | `Category(name)` | `Category` | |
 | `RequireConfirmation(bool = true)` | `RequiresConfirmation` | Not called: `RequireConfirmationForWrites` decides, as for an attribute that does not declare it |
 | `ReadOnly()` | `ReadOnly = true` | |
+| `ReadsUntrustedContent()` | `ReadsUntrustedContent = true` | |
 | `RequireRoles(roles…)` | `RequiredRoles` | A second call replaces the first |
 | `Off()` | `Enabled = false` | |
 | `NavigateTo(url)` | `NavigateTo` | |
@@ -694,11 +712,11 @@ Implementing `IMentorAgent` is optional — it is an empty marker interface that
 
 > ⚠️ **Important:** agent names in `HandoffTo` must match exactly the `Name` in the target `[MentorAgent]` attribute (case-insensitive). A mismatch produces a warning in the logs when the coordinator is built — on the first message of a session, or at startup with `WarmUpAtStartup = true` — and skips that handoff edge.
 
-**What a delegation returns.** The coordinator delegates by calling `route_to_specialist(request, specialist?)`. Inside, a small router agent (its own ~400-token prompt, no application tools) hands the request to exactly one specialist. The tool gives the coordinator what the specialists **said**, as plain text. Three other outcomes are reported explicitly, so the assistant never tells the user that something was forwarded when it was not:
+**What a delegation returns.** The coordinator delegates by calling `route_to_specialist(request, specialist?)`, with only the specialist's part of the user's message in `request`: what one of its own tools does, it is told to do itself (BUG-306: in a live check the coordinator still did only the first request; see *Known issues* in the CHANGELOG). Inside, a small router agent (its own ~400-token prompt, no application tools) hands the request to exactly one specialist. The tool gives the coordinator what the specialists **said**, as plain text. Three other outcomes are reported explicitly, so the assistant never tells the user that something was forwarded when it was not:
 
 | Result starts with | Meaning | Log |
 |---|---|---|
-| *(the specialist's answer)* | A specialist took the request | Debug: `route_to_specialist returned: …` (who spoke, never the text) |
+| *(the specialist's answer)* | A specialist took the request. An answer of this application's own specialists ends with a note for the coordinator: if the user also asked for something one of its own tools does, it does it now (BUG-306) | Debug: `route_to_specialist returned: …` (who spoke, never the text) |
 | `NOT DELEGATED` | No specialist took it (the router answered itself or found no match). The coordinator answers with its own tools or says it could not be handled | Warning: `route_to_specialist ended without any specialist answering …` |
 | `DECLINED BY THE USER` | A specialist's action asked for confirmation and the user declined it. The result names the declined action, and the coordinator says in one sentence that it did not proceed, with no reason and no retry. When another action ran in the same request, the result starts `DECLINED BY THE USER, IN PART`, names both, and the coordinator says what was and was not done; reads (declared `ReadOnly` or matched by `IsReadOnlyAction`) are not counted. The specialist's words are not passed on | Debug: `route_to_specialist: the user declined an action in the delegated request.` |
 | `DELEGATION FAILED` | A specialist was reached and threw | Warning: `route_to_specialist: the specialist it was handed to failed — <error>` |
@@ -1082,7 +1100,7 @@ PageContext.RegisterGrid<Order>("orders", "The orders", JS, r => r.Id, o =>
 });
 ```
 
-- **Through the gate**, as any UI action, and in the browser with the recipes' runner through the `IJSRuntime` you pass, on Blazor Server, WebAssembly and MAUI Blazor Hybrid. A part the page does not have, or that is hidden, disabled or inside `data-mentor-exclude`, fails the action, `Failed`, and a key no row has is `no-row`: the model reads it on Blazor Server and MAUI Blazor Hybrid, where the page runs in the turn's process. On a WebAssembly client the action is `Executed` as soon as the request leaves, and the model reads no failure.
+- **Through the gate**, as any UI action, and in the browser with the recipes' runner through the `IJSRuntime` you pass, on Blazor Server, WebAssembly and MAUI Blazor Hybrid. A part the page does not have, or that is hidden, disabled or inside `data-mentor-exclude`, fails the action, `Failed`, and a key no row has is `no-row`, and a filter the page does not answer within 5 seconds, with no row to read, is `no-answer`: the model reads them on Blazor Server and MAUI Blazor Hybrid, where the page runs in the turn's process. On a WebAssembly client the action is `Executed` as soon as the request leaves, and the model reads no failure.
 
 ### Recipes from a source — `IMentorRecipeSource`
 
@@ -2314,6 +2332,228 @@ public sealed class PostgresChatHistoryProvider(PostgresChatHistoryStore store, 
 
 `PostgresChatHistoryStore` is your data access (Npgsql): it reads a conversation's rows in order and deserializes each `message`, inserts the turn's messages, each serialized with `AIJsonUtilities.DefaultOptions`, and finds the conversation of the owner's newest row; the sample's `PostgresChatHistoryStore` has the whole code. The source sample of the samples repository runs this recipe on PostgreSQL, with the knowledge base on pgvector, when it is given a connection string.
 
+### Recipe: the history in SQLite
+
+The same provider as the PostgreSQL recipe, on a SQLite database file. Add `Microsoft.Data.Sqlite` to your
+application:
+
+```sh
+dotnet add package Microsoft.Data.Sqlite
+```
+
+SQLite has no UUID type, so the conversation id is stored as `text`. The message is `text` too: the JSON of
+`AIJsonUtilities.DefaultOptions`, not read with SQLite's JSON functions. The two indexes serve the reads of a
+conversation and the search for the owner's latest one.
+
+```sql
+CREATE TABLE IF NOT EXISTS mentor_chat_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_key       TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    message         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mentor_chat_history_conversation ON mentor_chat_history (conversation_id, id);
+CREATE INDEX IF NOT EXISTS mentor_chat_history_owner ON mentor_chat_history (owner_key, id DESC);
+```
+
+Register the store before `AddMentorAgent()`. The example keys the rows by the signed-in user's
+`ClaimTypes.NameIdentifier`; use the key your application already knows its callers by. Where there is no owner,
+the factory keeps the built-in in-memory history. In interactive Blazor Server the circuit has no reliable
+`HttpContext`: set the owner as the source sample of the samples repository does, from what `App.razor` reads off
+the request, handed to `Routes.razor` before the widget builds its coordinator.
+
+```csharp
+// Program.cs: add these usings and registrations to your existing host setup.
+using System.Security.Claims;
+using Microsoft.Agents.AI;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Novior.MentorAgent.Core;
+using Novior.MentorAgent.Extensions;
+
+var historyStore = new SqliteChatHistoryStore("Data Source=mentor-chat.db");
+await historyStore.InitializeAsync();
+builder.Services.AddSingleton(historyStore);
+
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped(sp =>
+{
+    var user = sp.GetRequiredService<IHttpContextAccessor>().HttpContext?.User;
+    var owner = user is not null && user.Identity?.IsAuthenticated == true
+        ? user.FindFirst(ClaimTypes.NameIdentifier)?.Value
+        : null;
+    return new HistoryOwner(owner);
+});
+
+builder.Services.AddMentorAgent(options =>
+{
+    options.ChatHistoryProviderFactory = sp =>
+    {
+        var reducer = new MentorChatReducer(50);
+        return sp.GetService<HistoryOwner>()?.Key is { Length: > 0 } owner
+            ? new SqliteChatHistoryProvider(sp.GetRequiredService<SqliteChatHistoryStore>(), owner, reducer)
+            : new InMemoryChatHistoryProvider(new InMemoryChatHistoryProviderOptions { ChatReducer = reducer });
+    };
+});
+```
+
+The store opens a connection for each operation. It inserts a turn's messages in one transaction, in the order
+they came; the provider reads them in that order and then applies its reducer.
+
+```csharp
+// SqliteChatHistory.cs
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Agents.AI;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.AI;
+using Novior.MentorAgent.Core;
+
+public sealed record HistoryOwner(string? Key);
+
+public sealed class SqliteChatHistoryStore(string connectionString)
+{
+    public async Task InitializeAsync(CancellationToken ct = default)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS mentor_chat_history (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_key       TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                message         TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS mentor_chat_history_conversation
+                ON mentor_chat_history (conversation_id, id);
+            CREATE INDEX IF NOT EXISTS mentor_chat_history_owner
+                ON mentor_chat_history (owner_key, id DESC);
+            """;
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<List<ChatMessage>> LoadAsync(string owner, Guid conversationId, CancellationToken ct = default)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT message
+            FROM mentor_chat_history
+            WHERE owner_key = $owner AND conversation_id = $conversationId
+            ORDER BY id;
+            """;
+        command.Parameters.AddWithValue("$owner", owner);
+        command.Parameters.AddWithValue("$conversationId", conversationId.ToString("D"));
+
+        var messages = new List<ChatMessage>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var message = JsonSerializer.Deserialize<ChatMessage>(reader.GetString(0), AIJsonUtilities.DefaultOptions)
+                ?? throw new JsonException("A stored chat message deserialized to null.");
+            messages.Add(message);
+        }
+        return messages;
+    }
+
+    public async Task<Guid?> LatestConversationIdAsync(string owner, CancellationToken ct = default)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT conversation_id
+            FROM mentor_chat_history
+            WHERE owner_key = $owner
+            ORDER BY id DESC
+            LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$owner", owner);
+        var value = await command.ExecuteScalarAsync(ct);
+        return value is string id ? Guid.Parse(id) : null;
+    }
+
+    public async Task SaveAsync(
+        string owner,
+        Guid conversationId,
+        IEnumerable<ChatMessage> requestMessages,
+        IEnumerable<ChatMessage>? responseMessages,
+        CancellationToken ct = default)
+    {
+        await using var connection = new SqliteConnection(connectionString);
+        await connection.OpenAsync(ct);
+        using var transaction = connection.BeginTransaction();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO mentor_chat_history (owner_key, conversation_id, message)
+            VALUES ($owner, $conversationId, $message);
+            """;
+        command.Parameters.AddWithValue("$owner", owner);
+        command.Parameters.AddWithValue("$conversationId", conversationId.ToString("D"));
+        var messageParameter = command.Parameters.Add("$message", SqliteType.Text);
+
+        async Task InsertAsync(IEnumerable<ChatMessage> messages)
+        {
+            foreach (var message in messages)
+            {
+                messageParameter.Value = JsonSerializer.Serialize(message, AIJsonUtilities.DefaultOptions);
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        await InsertAsync(requestMessages);
+        if (responseMessages is not null)
+            await InsertAsync(responseMessages);
+        transaction.Commit();
+    }
+}
+
+public sealed class SqliteChatHistoryProvider(SqliteChatHistoryStore store, string owner, IChatReducer reducer)
+    : ChatHistoryProvider
+{
+    private readonly ProviderSessionState<Conversation> _conversation =
+        new(_ => new Conversation(), nameof(SqliteChatHistoryProvider), AIJsonUtilities.DefaultOptions);
+    private int _resumed;   // the coordinator's first session takes up the owner's latest conversation
+
+    protected override async ValueTask<IEnumerable<ChatMessage>> ProvideChatHistoryAsync(
+        InvokingContext context, CancellationToken ct = default)
+        => await reducer.ReduceAsync(await store.LoadAsync(owner, await IdAsync(context.Session!, ct), ct), ct);
+
+    protected override async ValueTask StoreChatHistoryAsync(InvokedContext context, CancellationToken ct = default)
+        => await store.SaveAsync(
+            owner,
+            await IdAsync(context.Session!, ct),
+            context.RequestMessages,
+            context.ResponseMessages,
+            ct);
+
+    private async Task<Guid> IdAsync(AgentSession session, CancellationToken ct)
+    {
+        var state = _conversation.GetOrInitializeState(session);
+        if (state.Id is { } id) return id;
+        Guid? latest = null;
+        if (Interlocked.Exchange(ref _resumed, 1) == 0)
+            latest = await store.LatestConversationIdAsync(owner, ct);
+        state.Id = latest ?? Guid.NewGuid();   // New conversation: a session with no id yet gets a new one
+        _conversation.SaveState(session, state);
+        return state.Id.Value;
+    }
+
+    public sealed class Conversation { public Guid? Id { get; set; } }
+}
+```
+
+`InitializeAsync` creates the table and the indexes. SQLite is a file on the machine, not a shared database server:
+keep it on storage that outlives a restart of the application or of its container.
+
 ### How the built-in history is trimmed
 
 The in-memory history keeps at most `MaxSessionMessages` messages (default 50) and trims them by
@@ -2362,7 +2602,7 @@ MentorAgent automatically registers internal tools on the Coordinator. The devel
 | Tool | Activated by | Notes |
 |---|---|---|
 | `remember` | `UseMemoryContext = true` **and** auto-capture is not running (`MemoryAutoCapture = false`, or Path B with neither `ChatClient` nor `ClassifierChatClient`) | AI saves a user preference or fact silently. While auto-capture runs — by default on Path A, and on Path B with a `ClassifierChatClient` — the tool is not registered: facts are extracted by a separate call after each message |
-| `forget_all` | `UseMemoryContext = true` | User explicitly asks to reset their memory |
+| `forget_all` | `UseMemoryContext = true` | User explicitly asks to reset their memory; not offered to a task from another agent, over A2A (BUG-311) |
 | `load_skill` | `EnableSkills = true` | Returns full markdown instructions for the requested skill |
 | `read_skill_resource` | `EnableSkills = true` + at least one skill has resource files | Returns a specific resource file attached to a skill |
 
@@ -2502,7 +2742,7 @@ builder.Services.AddMentorAgentBlazor(options =>
 ```
 
 > ⚠️ **Three WASM-only setup steps** not required in Blazor Server:
-> 1. **CSS/JS links** — in a standalone WASM app the static `index.html` is served before the .NET runtime starts, so the widget cannot inject its own assets. A Blazor Web App has no `index.html`: prerendered, the widget writes the tags itself; without prerendering they go in `App.razor`. Where you add them, add `<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0" rel="stylesheet" />` and `<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0"></script>` manually — **set the `?v=` to the version of the package you install and change it on every upgrade**, because nothing fingerprints these two and a cached older `MentorAgent.js` silently costs you the onboarding tour and streaming voice.
+> 1. **CSS/JS links** — in a standalone WASM app the static `index.html` is served before the .NET runtime starts, so the widget cannot inject its own assets. A Blazor Web App has no `index.html`: prerendered, the widget writes the tags itself; without prerendering they go in `App.razor`. Where you add them, add `<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.8.0" rel="stylesheet" />` and `<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.8.0"></script>` manually — **set the `?v=` to the version of the package you install and change it on every upgrade**, because nothing fingerprints these two and a cached older `MentorAgent.js` silently costs you the onboarding tour and streaming voice.
 > 2. **CORS + absolute `HubUrl`** when the WASM app and the server are on different origins (different ports). Confirmations and Stop (`POST /mentor/approve`, `/mentor/cancel`) then go to the hub's origin with the `AccessTokenProvider` token, through the `HttpClient` the client registers (step 3). See the [Novior.MentorAgent.Server](https://www.nuget.org/packages/Novior.MentorAgent.Server) and [Novior.MentorAgent.Blazor](https://www.nuget.org/packages/Novior.MentorAgent.Blazor) READMEs.
 > 3. **An `HttpClient` in the client project** — the widget sends Stop and confirmations through it, and `AddMentorAgentBlazor()` does not register one. The standalone WebAssembly template does; the client project of a Blazor Web App does not, and without it the WebAssembly runtime does not start (`CannotResolveService … HttpClient`). Add `builder.Services.AddScoped(sp => new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });` to its `Program.cs`, as in the snippet above.
 
@@ -2533,7 +2773,7 @@ with `NU1605`: `Microsoft.Extensions.Hosting` came in with the same server depen
 
 ```xml
 <!-- in the <ItemGroup> the MAUI template generated -->
-<PackageReference Include="Novior.MentorAgent" Version="1.7.0" />
+<PackageReference Include="Novior.MentorAgent" Version="1.8.0" />
 ```
 
 **2 · Reference the widget's static assets.** A MAUI app serves `wwwroot/index.html` itself, and the
@@ -2750,6 +2990,33 @@ options.RequireConfirmationForWrites = false;   // only RequiresConfirmation = t
 ```
 
 **The default covers `[MentorAction]` methods only**: a method marked with `[Description]` alone still asks for nothing and is still published on `/mcp`. Mark it `[MentorAction]` to have the default. A warning lists both kinds of write that run without confirmation: the `[MentorAction]` methods you opted out, and the `[Description]`-only methods not declared read-only with `IsReadOnlyAction`. A `[Description]` method cannot say that it only reads, so with `[Description]` alone the second list names your reads too: declare them with `options.IsReadOnlyAction`, or mark them `[MentorAction(ReadOnly = true)]`. The warning comes once, the first time MentorAgent reads your actions: at startup with `WarmUpAtStartup`, or when `MapMentorAgentA2A()` builds the agent card or `MapMentorAgentMcp()` maps the endpoint, otherwise with the first conversation or the first tour request.
+
+**After content you do not control (opt-in from 1.8.0, recommended with MCP servers or remote agents).** A tool that
+reads an e-mail or a web page brings the model text written by someone else, and an instruction hidden in it can lead
+the model to call an action that writes. With `ConfirmWritesAfterUntrustedContent` on, once the conversation has read
+content from a source you do not control, every action that writes asks for confirmation — also those declared
+`RequiresConfirmation = false`, the `[Description]`-only methods and the MCP tools that do not ask. Actions that only
+read never ask.
+
+- **The sources:** the tools of the MCP servers the application consumes or the provider runs (`HostedMcpServers`);
+  the answers of remote agents, also those an agent source declares remote; the provider's web search (`web-search`);
+  and your own actions that read such content, declared with `[MentorAction(ReadsUntrustedContent = true)]` or
+  `options.IsUntrustedContentAction`. `IsTrustedContentSource` names the MCP servers and remote agents you control,
+  whose content does not count.
+- **How long:** for the rest of the conversation, since what was read stays in the history; a new conversation starts
+  unexposed.
+- **The decision:** the reason is `untrusted-content`, and `Detail` names the source.
+- **Where nobody can confirm:** in a task from another agent such a write is refused (`nobody-to-confirm`). With
+  `RequireConfirmation` off it is refused too (`Denied`, `untrusted-content`), and a warning at startup says so.
+- **Not covered:** the page's UI actions. Nothing in their registration tells one that only selects or opens from one
+  that changes data, so a UI action that changes data should call one of your actions, which is covered, or be
+  confirmed by an `IMentorActionPolicy`.
+
+```csharp
+options.ConfirmWritesAfterUntrustedContent = true;
+options.IsTrustedContentSource = name => name == "warehouse";   // an MCP server or remote agent you control
+options.IsUntrustedContentAction = name => name == "read_inbox";  // your action that returns e-mails
+```
 
 **What the banner says.** The banner shows the action's description, then the arguments the model is about to pass, in the order of the method's parameters (for an MCP tool, in the model's order), each value cleaned of control and bidirectional characters and cut at 200 characters. To write it yourself — in your own words or language — set `ConfirmationMessage`:
 
@@ -3459,7 +3726,7 @@ the application you are running in the Edge or Chrome already installed, headles
 `mentor-ui-manifest.json`, which the next build embeds. Reference it in Debug only, and register it under `#if DEBUG`:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.7.0" Condition="'$(Configuration)' == 'Debug'" />
+<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.8.0" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
 ```csharp
@@ -3702,7 +3969,7 @@ the CHANGELOG says so.
 |---|---|---|
 | `Allowed` | The roles and every [`IMentorActionPolicy`](#deciding-before-an-action-runs--imentoractionpolicy) allow the call; the confirmation, when the action or a policy asks for one, comes next | `allowed`; `auto-approved` when, in `Native` mode, an `AutoApprovalRules` rule let a call that asks for confirmation run without asking |
 | `Denied` | Refused | `disabled` (the action is off: shipped off and not turned on, or turned off by the governor), `role-missing`, `login-required` (a role is required and nobody is signed in), `auth-not-configured` (no `AuthenticationStateProvider`), `auth-check-failed` (reading the user threw), `not-authorized` (a policy does not allow this user the action), `nobody-to-confirm` (the action or a policy asks for a confirmation nobody can give: a task from another agent, a call to the MCP server), `not-offered` (the model called an action of the application its agent was not given in the turn — one that is off, or another agent's: no gate saw the call, and nothing ran; the coordinator's, a specialist's, a team member's or a source agent's model alike, with that agent's `AgentKind` and `AgentName`; or one an action policy did not offer that agent in the turn: the gate refused it without asking the policies about the call); on the MCP server also `withheld` (an action it does not publish) and `rate-limited` |
-| `ConfirmationRequested`, `Confirmed`, `Rejected` | The user is asked, says yes, says no | `operator`; `policy` on `ConfirmationRequested` when a policy asked for a confirmation the action does not ask for itself; `confirmation-timeout` on `Rejected` when nobody answered within `ConfirmationTimeout` |
+| `ConfirmationRequested`, `Confirmed`, `Rejected` | The user is asked, says yes, says no | `operator`; `policy` on `ConfirmationRequested` when a policy asked for a confirmation the action does not ask for itself; `confirmation-timeout` on `Rejected` when nobody answered within `ConfirmationTimeout`; `untrusted-content` on `ConfirmationRequested` when the action writes and asks only because the conversation read untrusted content (`ConfirmWritesAfterUntrustedContent`), the source in `Detail` — on `Denied` instead when `RequireConfirmation` is off and nobody can be asked |
 | `Stopped` | Stopped before it finished | `stop` (Stop, `/mentor/cancel`, the MCP client cancelled the call, or the caller cancelled the A2A task — also after the confirmation, before the action started), `session-ended` (the circuit, the hub connection or the request closed), `turn-ended` (in `Native` mode, the turn ended before a confirmed call could run) |
 | `Executed` | The action ran | `completed`; `result-withheld` when `OnToolResult` threw — on the MCP server the caller then gets an error result |
 | `Failed` | The action threw | `exception`; `element-missing` when a recipe of the page could not be done in the user's browser, because an element of one of its steps was not there, or was hidden, disabled or excluded (the step and why in `Detail`): when the step cannot work on the page, the recipe is turned off for the session, and for everyone once three signed-in users found it so |
@@ -4046,6 +4313,12 @@ MentorAgent minimizes the tokens sent on every request. Some optimizations are a
 Every tool you register is serialized as a JSON schema into each request — the biggest per-call cost when you have many tools. With tool filtering, only the tools **semantically relevant** to the user's latest message are sent; the AI still freely chooses among them.
 
 Relevance is computed with an **embedding model**, which ranks tools by meaning across languages (an Italian message matches English tool names); the absolute score is not calibrated. It **requires** `EmbeddingGenerator` — if enabled without one, filtering is skipped and all tools are sent (with a warning); there is no keyword fallback.
+
+A message with more than one sentence is scored whole and sentence by sentence, and each tool takes its best score, so
+the second request of "How many orders are pending? Then log the note 'reviewed' on order 1004." finds its action too
+(BUG-306). A sentence ends at `.`, `?`, `!` or `;` followed by a space, or at a line break; at most four are scored, in
+one more embedding call, and only on messages with more than one. Two requests with no punctuation between them are
+scored as one: write them as two sentences, or send them as two messages.
 
 ```csharp
 options.EmbeddingGenerator = new AzureOpenAIClient(endpoint, credential)
@@ -5906,6 +6179,9 @@ asking for its language, and a Warning is logged.
 | `RateLimitWindowSecs` | `int` | `60` | Rate limiting window in seconds. 0 or less: the window starts again with every message, so the limit refuses nothing |
 | `RequireConfirmation` | `bool` | `true` | On/off for the confirmation dialogs of your actions, MCP-client servers and `RequiresApproval`. A hosted MCP server's approvals (`RequireApproval`, `AlwaysRequireApprovalTools`) still show the banner |
 | `RequireConfirmationForWrites` | `bool` | `true` | A `[MentorAction]` declaring neither `ReadOnly = true` nor `RequiresConfirmation` asks for confirmation, and is therefore withheld from `/mcp` and the A2A card. Covers `[MentorAction]` methods only: `[Description]`-only methods ask nothing, as before. `false` = the rc.14 behaviour. See [Confirmation dialogs](#confirmation-dialogs) |
+| `ConfirmWritesAfterUntrustedContent` | `bool` | `false` | Once the conversation has read content from a source the application does not control — an MCP server's tool, consumed or hosted, a remote agent's answer, the web search, an action declared `ReadsUntrustedContent` — every action that writes asks for confirmation, also those that declare `RequiresConfirmation = false`; reads never ask. For the rest of the conversation. Decision reason `untrusted-content`, the source in `Detail`. With `RequireConfirmation` off such a write is refused. See [Confirmation dialogs](#confirmation-dialogs) |
+| `IsTrustedContentSource` | `Func<string, bool>?` | `null` | The MCP servers and remote agents, by name, whose content does not make `ConfirmWritesAfterUntrustedContent` ask. `null` = none is trusted |
+| `IsUntrustedContentAction` | `Func<string, bool>?` | `null` | The actions, by name, whose result is content the application does not control, as `[MentorAction(ReadsUntrustedContent = true)]`. A predicate that throws counts as yes |
 | `HitlMode` | `MentorHitlMode` | `Blocking` | How approval is implemented: `Blocking` (MentorAgent's own flow, one streamed run) or `Native` (AF `ApprovalRequiredAIFunction`, for interop; the same model calls, one more agent run per round of confirmations). Same banner and same client protocol either way — see [Human-in-the-loop tool approval](#human-in-the-loop-tool-approval). A later call of a model response with an id the response or the conversation already holds gets the next free `<id>_n` before the function-invoking client sees it, so two calls of one id no longer break the conversation (BUG-225). Two turns in a row that fail the same way while closing the requests left open log an error that suggests a new conversation (`ResetSessionAsync`) |
 | `IsReadOnlyAction` | `Func<string, bool>?` | `null` | Declares by tool name the actions that only read — same as `[MentorAction(ReadOnly = true)]`, for `[Description]` methods or central declaration. Published to MCP clients as `readOnlyHint`, which some clients take as leave to skip their own confirmation; the actions `RequireLookupForRecordQuestions` may require. A confirmation-gated tool is never read-only |
 | `RequiresApproval` | `Func<string, bool>?` | `null` | Forces approval for a tool **by name**, on top of `[MentorAction(RequiresConfirmation)]`. The way to gate tools you don't own (MCP, skills). Asked again on every call (in `Native` mode too), on every `tools/list` and `tools/call` of the MCP server and on every turn the tool filter matches a tool: keep it a cheap, pure function of the name |
@@ -6138,7 +6414,7 @@ same event and take the same reply.
 | Microsoft.Agents.AI.Workflows | 1.28.0 |
 | Microsoft.AspNetCore.Components.Authorization | 10.0.16 |
 | Microsoft.AspNetCore.Components.Web | 10.0.16 |
-| Microsoft.Extensions.AI | 11.0.1 |
+| Microsoft.Extensions.AI | 11.1.0 |
 | Microsoft.Extensions.VectorData.Abstractions | 10.10.0 (the vector store abstractions of `MentorVectorStoreRagSource`; Agent Framework brings it too) |
 | A2A | 1.0.0-preview4 (the A2A client) |
 | ModelContextProtocol | 2.4.1 (the MCP client) |
@@ -6166,7 +6442,7 @@ combination needs a hold:
 
 **Azure OpenAI with the Responses API.** `Azure.AI.OpenAI` 2.9.0-beta.1, the latest published version,
 calls a `ResponsesClient` constructor that `OpenAI` 2.11.0 removed (2.14.0 does not have it either). With `OpenAI`
-2.11 or later — what `Microsoft.Extensions.AI.OpenAI` 10.7.0+ (11.0.1 requires 2.15.0),
+2.11 or later — what `Microsoft.Extensions.AI.OpenAI` 10.7.0+ (11.0.1 and 11.1.0 require 2.15.0),
 `Microsoft.Agents.AI.OpenAI` and `Microsoft.Agents.AI.Foundry` 1.18.0+ bring in —
 `AzureOpenAIClient.GetResponsesClient()` throws when your code calls it, although the build is clean:
 
@@ -6183,7 +6459,7 @@ Hold `OpenAI` at 2.10:
 <PackageReference Include="Microsoft.Agents.AI.Foundry" Version="[1.17.0-preview.260804.1]" />
 ```
 
-From 1.6.0 MentorAgent is built on `Microsoft.Extensions.AI` 11.0.1, a servicing release. This hold —
+From 1.8.0 MentorAgent is built on `Microsoft.Extensions.AI` 11.1.0, with no change for applications. This hold —
 `Microsoft.Extensions.AI.OpenAI` 10.6.0 running on `Microsoft.Extensions.AI` 11.0.0, with `OpenAI` 2.10.0 and
 `Azure.AI.OpenAI` 2.9.0-beta.1 — was verified on 17 November 2026, with 1.5.0: turns on the Azure OpenAI Responses
 API, with and without a tool, streamed.

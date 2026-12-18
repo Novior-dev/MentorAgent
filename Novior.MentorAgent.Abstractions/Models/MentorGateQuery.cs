@@ -18,7 +18,8 @@ public sealed record MentorGateQuery
 
     /// <summary>
     /// Where the calls would come from: the chat (<see cref="MentorActionSurface.InProcess"/>,
-    /// <see cref="MentorActionSurface.Hub"/>, <see cref="MentorActionSurface.Sse"/>) or a task from another agent
+    /// <see cref="MentorActionSurface.Hub"/>, <see cref="MentorActionSurface.Sse"/>, <see cref="MentorActionSurface.AgUi"/>)
+    /// or a task from another agent
     /// (<see cref="MentorActionSurface.A2A"/>). MentorAgent's MCP server (<see cref="MentorActionSurface.Mcp"/>) is not
     /// evaluated, and the report is <see langword="null"/>: it decides by rules of its own — the caller
     /// <c>McpCallerPrincipal</c> resolves, and what it publishes, without the actions that ask for a confirmation — in

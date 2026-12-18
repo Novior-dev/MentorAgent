@@ -22,7 +22,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Novior.MentorAgent\Novior.MentorAgent.csproj" />
+    <!-- Story 1557: the analyzers of the core package reach an application that references this package alone. By default
+         pack writes the dependency with exclude="Build,Analyzers"; build stays out, as before. -->
+    <ProjectReference Include="..\Novior.MentorAgent\Novior.MentorAgent.csproj" PrivateAssets="contentfiles;build" />
   </ItemGroup>
 
   <ItemGroup>

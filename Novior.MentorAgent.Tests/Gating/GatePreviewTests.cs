@@ -304,6 +304,20 @@ public sealed class GatePreviewTests
         Decision(report, "count_open_orders").Should().Be("Allowed/allowed");
     }
 
+    [Fact]
+    public async Task The_agui_endpoint_is_evaluated_as_a_chat_like_the_sse_one()
+    {
+        // Story 1326: an AG-UI run is a person's chat, as /mentor/chat is: the same offer, the same decisions.
+        await using var host = Host();
+
+        var sse  = await EvaluateAsync(host, Principal("Manager"), MentorActionSurface.Sse);
+        var agUi = await EvaluateAsync(host, Principal("Manager"), MentorActionSurface.AgUi);
+
+        agUi.Surface.Should().Be(MentorActionSurface.AgUi);
+        agUi.Entries.Select(e => $"{e.AgentKind}:{e.ToolName}:{e.Offered}:{e.Outcome}/{e.ReasonCode}").Should().Equal(
+            sse.Entries.Select(e => $"{e.AgentKind}:{e.ToolName}:{e.Offered}:{e.Outcome}/{e.ReasonCode}"));
+    }
+
     // ── What it cannot evaluate ──────────────────────────────────────────────────
 
     [Fact]

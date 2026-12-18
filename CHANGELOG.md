@@ -29,6 +29,107 @@ names of their time.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-18
+
+`ConfirmWritesAfterUntrustedContent`, off by default, asks for confirmation of every action that writes once the
+conversation has read content the application does not control, such as the answer of an MCP tool, of a remote agent
+or of a web search. `MapMentorAgentAgUi()` opens an endpoint for chat components that speak AG-UI 1.0, off until the
+application maps it, and `MentorDashboard` can show a link to the console's page (`ShowConsoleLink`, off by default).
+Analyzers inside the package report, as warnings where the code is written, declarations that break rules of
+ACTION-RULES.md (`MENTORAR001` to `MENTORAR005`, under Changed); a project that treats warnings as errors can switch a
+code off in `.editorconfig`, with `dotnet_diagnostic.MENTORAR001.severity = none`. `Microsoft.Extensions.AI` moves to
+11.1.0. A security fix: a task sent over A2A by another agent is no longer offered `forget_all`, which a simple
+greeting could make the assistant call to clear the caller's saved memory (BUG-311). Fixes for the zoom into the chat
+field on a phone, a row step whose page did not answer its filter, and two waits on a busy machine (BUG-307 to
+BUG-310). A message with two requests can still do only the first (BUG-306, under Known issues): ask for the two
+things in two messages. A README recipe keeps the chat history in SQLite. New in the repository: a development
+container for the demo, which opens in GitHub Codespaces.
+
+### Added
+
+- **Novior.MentorAgent:** `ConfirmWritesAfterUntrustedContent`, off by default. Once the conversation has read content
+  from a source the application does not control, every action that writes asks for confirmation, also those
+  declared `RequiresConfirmation = false`, so an instruction hidden in an e-mail or a page cannot run a write unasked.
+  The sources are the tools of the MCP servers the application consumes or the provider hosts, the answers of remote
+  agents, the provider's web search, and the application's own actions declared with the new
+  `[MentorAction(ReadsUntrustedContent = true)]`, `ReadsUntrustedContent()` of `MentorOptions.Actions`, or
+  `IsUntrustedContentAction`. Reads never ask. It lasts for the conversation; `IsTrustedContentSource` leaves out the
+  sources you control. The decision has the new reason `untrusted-content` (`MentorActionReasons.UntrustedContent`),
+  with the source in `Detail`. With `RequireConfirmation` off nobody can be asked, so such a write is refused, and a
+  warning at startup says so. UI actions of the page are not covered. Recommended when the application consumes MCP
+  servers or remote agents, or reads messages written by others. New rule `confirm.after-untrusted-content`.
+- **Repository:** a development container in `.devcontainer/` for the demo: GitHub Codespaces, or any dev container
+  host, builds it on .NET 10 with the SDK that `global.json` pins and opens it in the browser. No key inside: the
+  model key is a Codespaces secret of whoever opens it. The README, the demo's README and the package's page have an
+  "Open in GitHub Codespaces" button.
+- **Novior.MentorAgent:** a README recipe keeps the chat history in SQLite with `Microsoft.Data.Sqlite`, next to
+  the one for PostgreSQL (thanks to @Pattw, issue #2 on GitHub).
+- **Novior.MentorAgent.Server:** `MapMentorAgentAgUi()`, an endpoint for chat components that speak AG-UI 1.0
+  (`POST /mentor/ag-ui` by default), off until the application maps it: `MapMentorAgentServer()` does not. A turn
+  there passes the gate, the policies and the per-user limits of the other channels, as `MentorActionSurface.AgUi`.
+  Who answers, generative cards, navigation and the mark of generated text come as `CUSTOM` events (`mentor.answering`,
+  `mentor.cards`, `mentor.navigation`, `mentor.aiGenerated`), with the values of the `/mentor/chat` frames.
+  Only the last user message of a run is read; the conversation of a thread lives on the server, per caller, and
+  only a signed-in caller keeps it from one run to the next. A confirmation ends the run with an interrupt, and a new
+  run of the same thread answers it with a resume: only the caller it was raised for can answer, the action runs with
+  the model's arguments and never with what the client sends back, and `/mentor/approve` does not answer it.
+  `MentorAgUiOptions` sets `ThreadIdleTimeout` (20 minutes), `MaxThreadsPerCaller` (5) and `ResumeWindow`
+  (5 minutes). The Server takes `AGUI.Abstractions` 1.0.1 for the protocol's types.
+  Its threats are T32 to T35 in THREAT-MODEL.md.
+- **Novior.MentorAgent.Abstractions:** `MentorDashboard` can show a line with a link to the console's page
+  (`ShowConsoleLink`, off by default). The link opens in a new tab with no query and no referrer; the dashboard sends
+  nothing.
+
+### Changed
+
+- **Novior.MentorAgent:** analyzers check rules of ACTION-RULES.md when the application compiles, as warnings where
+  the code is written. `MENTORAR001` (rule `scan.public-instance-declared`): a `[MentorAction]` on a method that is
+  static, internal, protected or private, or an explicit interface implementation. `MENTORAR002` (rule
+  `scan.concrete-classes`): a `[MentorAction]` on a method of an interface or a struct, or of an abstract class with no
+  override that can carry it. `MENTORAR003` (rule `fluent.method-must-exist`): a registration of `MentorOptions.Actions`
+  that stops the application when it starts, where the method is named by a constant or `nameof` and the class by the
+  type argument or `typeof`. `MENTORAR004` (rule `kind.team-needs-members`): a `[MentorTeam]` class with no public
+  `[TeamMember]` property. `MENTORAR005` (rule `kind.one-per-class`): a class marked as more than one of
+  `[MentorTeam]`, `[MentorAgent]` and `[MentorSkill]`. The analyzers ship inside the package (`analyzers/dotnet/cs`)
+  and also reach an application that references only Novior.MentorAgent.Server or Novior.MentorAgent.Declarative.
+  Every code is a warning, never an error, and is switched off on its own, in `.editorconfig`
+  (`dotnet_diagnostic.MENTORAR001.severity = none`) or with `<NoWarn>$(NoWarn);MENTORAR001</NoWarn>`. A project that
+  treats warnings as errors and already has such code stops building until it is fixed or its code is switched off.
+- **Novior.MentorAgent.Abstractions, Novior.MentorAgent:** `Microsoft.Extensions.AI` 11.1.0 (from 11.0.1), a minor
+  release with new experimental APIs only; no change for applications.
+
+### Fixed
+
+- **Novior.MentorAgent.Abstractions:** on a phone, tapping the chat field zoomed the page into it and left it zoomed,
+  because its text was under 16 px; so did the field of the image URLs and the dashboard's list of models. On a touch
+  screen the three are now 16 px; with a mouse they keep their size (BUG-307, S3, from 1.0.0).
+- **Novior.MentorAgent:** on a busy server, `navigate_to` to a page read from the routes could log that the browser
+  did not show the page in time though it had, and the next request offered the recipes of the page left; the wait now
+  answers with what the browser said before its time was up (BUG-308, S4, from 1.7.0).
+- **Novior.MentorAgent.Scanner:** on Windows, on a busy machine, the profile of the scan's browser could stay in the
+  temporary folder until the next scan while a helper the browser had started before it was put in its job still held
+  one of its files; the scan now also waits for the browser's processes out of its job, 30 seconds at most, before it
+  deletes the profile (BUG-309, S4, from 1.5.0).
+- **Novior.MentorAgent.Abstractions:** a recipe's row step, or a grid's open action, whose page did not answer its
+  filter within 5 seconds and showed no row to read told the model that no row had the key; it now answers
+  `no-answer`, the model is told that the page did not answer, and the recipe stays on (BUG-310, S3, from 1.5.0).
+- **Novior.MentorAgent:** a greeting sent over A2A could make the assistant clear the caller's saved memory: a reply
+  that called no tool is asked for once more with a tool required, and the model took `forget_all`. A task from another
+  agent is no longer offered `forget_all`; a person in the chat still is (BUG-311, S2, from 1.0.0).
+
+### Known issues
+
+- **Novior.MentorAgent:** BUG-306 (S3, present from 1.0.0). A message with two requests, one for a specialist and one
+  for the coordinator's own action, such as "How many orders are pending? Then log the note 'reviewed' on order 1004.",
+  can still do only the first: the coordinator hands the request to a specialist, the specialist answers its part and
+  says it cannot do the other, and the coordinator relays that, though the action is its own. This version changes what
+  the coordinator is told: the `request` of `route_to_specialist` asks for only the specialist's part, and an answer of
+  this application's own specialists is followed by a note telling the coordinator to do with its own tools what the
+  user also asked for. With `EnableToolFiltering` on, a message with more than one sentence is also scored sentence by
+  sentence, and each tool takes its best score, with one more embedding call for such a message. In a live check the
+  coordinator still did only the first request. Ask for the two things in two messages, or for the coordinator's own
+  action first. The fix is planned for a later version.
+
 ## [1.7.0] - 2026-12-14
 
 The action governor now decides the tools of the MCP servers the application consumes too: **breaking** for a
@@ -2793,6 +2894,7 @@ repository: THREAT-MODEL.md, PRIVACY.md, a map of the risks of LLM applications,
 - **MentorAgent:** `MentorRemoteAgent.RequiredRoles` is not enforced: any user can reach a remote agent.
 
 [Unreleased]: https://www.nuget.org/packages/Novior.MentorAgent
+[1.8.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.8.0
 [1.7.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.7.0
 [1.6.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.6.0
 [1.5.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.5.0

@@ -70,7 +70,9 @@ internal sealed record MethodDiscoveryInfo(
     bool EnabledByDefault = true,
     string Origin = MentorActionOrigins.Attribute,
     Novior.MentorAgent.Core.IMentorEndpoint? Endpoint = null,
-    Novior.MentorAgent.Core.MentorMessageBinding? Message = null
+    Novior.MentorAgent.Core.MentorMessageBinding? Message = null,
+    // Story 1788 — [MentorAction(ReadsUntrustedContent = true)], or the registration's ReadsUntrustedContent().
+    bool ReadsUntrustedContent = false
 )
 {
     // Message (story 1286) is the command or the query an action of origin "command" or "query" sends: the tool is built

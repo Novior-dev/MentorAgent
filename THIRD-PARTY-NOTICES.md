@@ -68,6 +68,14 @@ not included in the package: NuGet installs it as a dependency, under its own li
 
 YamlDotNet: Copyright (c) Antoine Aubry and contributors (https://github.com/aaubry/YamlDotNet)
 
+## AGUI.Abstractions, a dependency of Novior.MentorAgent.Server
+
+Novior.MentorAgent.Server reads and writes the AG-UI protocol with the types of AGUI.Abstractions 1.0.1.
+AGUI.Abstractions is not included in the package: NuGet installs it as a dependency, under its own license, the
+MIT License.
+
+AGUI.Abstractions: Copyright (c) AG-UI Protocol 2025 (https://github.com/ag-ui-protocol/ag-ui)
+
 ## Fonts included in Novior.MentorAgent.Abstractions
 
 The Novior.MentorAgent.Abstractions package contains the Sora and JetBrains Mono fonts, which the widget's

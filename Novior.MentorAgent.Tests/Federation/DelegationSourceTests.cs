@@ -64,7 +64,9 @@ public sealed class DelegationSourceTests
         result.Should().Contain("ShopFlowRemote", "the coordinator is told which names count as another system");
         result.Should().NotContain("CustomerAgent",
             "the note must not hand the coordinator an internal name to repeat to the user");
-        result.Should().EndWith("Anna Ferrari ha speso in totale €5.800,00.", "the answer still travels");
+        result.Should().Contain("Anna Ferrari ha speso in totale €5.800,00.", "the answer still travels");
+        result.Should().EndWith(MentorOrchestrator.OwnToolsNote,
+            "a local specialist answered with its own tools only, and the coordinator may have the rest (BUG-306)");
         logs.WarningText.Should().BeEmpty("nothing went wrong that the host can know about: nobody was asked for");
     }
 
@@ -95,6 +97,8 @@ public sealed class DelegationSourceTests
         result.Should().Contain("not this application's",
             "\"sul nostro e-commerce\" is the peer speaking — seen relayed word for word by the API sample on rc.10");
         result.Should().NotContain("once more").And.NotContain("NOT ShopFlowRemote'S");
+        result.Should().NotContain(MentorOrchestrator.OwnToolsNote,
+            "another system was asked: the coordinator's own tools are not what it lacks (BUG-306)");
         logs.WarningText.Should().BeEmpty("case and padding are the model's, not a mismatch");
     }
 
@@ -130,25 +134,27 @@ public sealed class DelegationSourceTests
     // ── what must not change ─────────────────────────────────────────────────────
 
     [Fact]
-    public void A_host_without_remote_agents_reads_exactly_what_it_read_before()
+    public void A_host_without_remote_agents_reads_the_answer_and_only_the_note_on_its_own_tools()
     {
+        // Before BUG-306 the answer alone. The note is the one addition: no source label, which a host with one
+        // system has no use for.
         var (named, logs) = Result(Answer("OrderAgent", "L'ordine #1002 è Shipped."), requested: "OrderAgent", remotes: []);
-        named.Should().Be("L'ordine #1002 è Shipped.");
+        named.Should().Be("L'ordine #1002 è Shipped.\n\n" + MentorOrchestrator.OwnToolsNote);
 
         // Asked for one local specialist, answered by another: not this bug. OrderAgent ↔ CustomerAgent
         // hand off to each other by design, and whose data it is does not change.
         var (other, _) = Result(Answer("CustomerAgent", "Paolo Verdi ha il piano Basic."), requested: "OrderAgent", remotes: []);
-        other.Should().Be("Paolo Verdi ha il piano Basic.");
+        other.Should().Be("Paolo Verdi ha il piano Basic.\n\n" + MentorOrchestrator.OwnToolsNote);
         logs.WarningText.Should().BeEmpty();
     }
 
     [Fact]
-    public void The_two_argument_form_is_unchanged()
+    public void The_two_argument_form_reads_as_a_host_without_remote_agents()
     {
         var logger = new TestLoggerProvider(new TestLogCollector()).CreateLogger("delegation");
 
         MentorOrchestrator.DelegationResult(Answer("OrderAgent", "L'ordine #1002 è Shipped."), logger)
-            .Should().Be("L'ordine #1002 è Shipped.");
+            .Should().Be("L'ordine #1002 è Shipped.\n\n" + MentorOrchestrator.OwnToolsNote);
     }
 
     [Fact]
@@ -319,7 +325,7 @@ public sealed class DelegationSourceTests
     }
 
     [Fact]
-    public async Task A_turn_that_arrived_over_a2a_reads_what_it_read_before()
+    public async Task A_turn_that_arrived_over_a2a_reads_no_source_label()
     {
         // Not offered the remotes (BUG-080) — in the prompt, in the router's list, and here.
         await using var host = HostWithAPeer();
@@ -333,7 +339,7 @@ public sealed class DelegationSourceTests
         routerInstructions.Should().NotBeEmpty();
         routerInstructions[0].Should().NotContain("remote agent");
         received.Should().ContainSingle();
-        received[0].Should().Be("Anna Ferrari ha speso in totale €5.800,00.",
-            "there is one system in this turn, so there is nothing to label");
+        received[0].Should().Be("Anna Ferrari ha speso in totale €5.800,00.\n\n" + MentorOrchestrator.OwnToolsNote,
+            "there is one system in this turn, so there is nothing to label; the note on its own tools stays (BUG-306)");
     }
 }

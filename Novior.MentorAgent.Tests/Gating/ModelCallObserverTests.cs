@@ -109,14 +109,14 @@ public sealed class ModelCallObserverTests
     {
         var observer = new CallObserver();
         await using var host = Create(observer);
-        host.Chat!.Say("The secret reply is 4711.");
+        host.Chat!.Say("The secret reply is quokka.");
 
-        (await host.RunTurnAsync("tell me the secret 0815")).Should().BeNull();
+        (await host.RunTurnAsync("tell me the secret zebra")).Should().BeNull();
         await FlushAsync(host);
 
         var call = observer.Calls.Should().ContainSingle().Subject;
         foreach (var property in typeof(MentorModelCall).GetProperties().Where(p => p.PropertyType == typeof(string)))
-            ((string?)property.GetValue(call) ?? "").Should().NotContain("4711").And.NotContain("0815", property.Name);
+            ((string?)property.GetValue(call) ?? "").Should().NotContain("quokka", property.Name).And.NotContain("zebra", property.Name);
         call.User.Should().BeNull("nobody signed in");
     }
 

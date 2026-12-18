@@ -106,6 +106,17 @@ public sealed class ActionRulesTests
         action.RequiredRoles.Should().Equal("Clerk");
     }
 
+    [Fact]
+    [Trait("Rule", "confirm.after-untrusted-content")]
+    public void ReadsUntrustedContent_on_the_attribute_marks_the_action_as_a_source_and_nothing_else_is_one()
+    {
+        var actions = ToolsOf<UntrustedReaderRuleActions>(Discover()).ToDictionary(m => m.ToolName);
+
+        actions["read_customer_message"].ReadsUntrustedContent.Should().BeTrue();
+        actions["read_customer_message"].ReadOnly.Should().BeTrue("declaring a source does not change what the action does");
+        actions["read_own_order_list"].ReadsUntrustedContent.Should().BeFalse("the default: what the action returns is trusted");
+    }
+
     // ── confirm.* ───────────────────────────────────────────────────────────────────────────────────
 
     [Fact]

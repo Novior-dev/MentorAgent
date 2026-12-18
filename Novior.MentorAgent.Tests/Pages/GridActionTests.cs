@@ -286,6 +286,7 @@ public sealed class GridActionTests
 
     [Theory]
     [InlineData("open_tickets_row", "{\"key\":42}", "no-row", "No row of the grid 'tickets' has the id '42' in the page, after its filter and scrolling")]
+    [InlineData("open_tickets_row", "{\"key\":42}", "no-answer", "The grid 'tickets' did not answer its filter for the id '42' within 5 seconds: the row may be there")]
     [InlineData("open_tickets_row", "{\"key\":42}", "excluded", "The grid 'tickets' is not one the assistant reads")]
     [InlineData("open_tickets_row", "{\"key\":42}", "missing", "a part of the grid is missing in the page")]
     [InlineData("sort_tickets", "{\"column\":\"title\"}", "no-sort-state", "its header does not say how the rows are sorted (aria-sort)")]

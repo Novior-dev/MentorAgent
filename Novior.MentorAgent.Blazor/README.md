@@ -181,7 +181,7 @@ builder.Services.AddMentorAgent(options =>
     // Dashboard cost pricing (supply your own; none built in)
     options.ModelPricing = new Dictionary<string, ModelPrice>(StringComparer.OrdinalIgnoreCase)
     {
-        ["gpt-4o"] = new ModelPrice(2.50m, 10.00m), ["gpt-4o-mini"] = new ModelPrice(0.15m, 0.60m),
+        ["gpt-4.1"] = new ModelPrice(2.00m, 8.00m), ["gpt-4.1-mini"] = new ModelPrice(0.40m, 1.60m),
     };
 });
 ```
@@ -369,11 +369,11 @@ Unlike Blazor Server (where the widget injects CSS automatically via `<HeadConte
 ```html
 <head>
     ...
-    <link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.7.0" rel="stylesheet" />
+    <link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.8.0" rel="stylesheet" />
 </head>
 <body>
     ...
-    <script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.7.0"></script>
+    <script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.8.0"></script>
 </body>
 ```
 

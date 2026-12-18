@@ -51,4 +51,18 @@ public sealed class MentorApprovalOwners
             if (pair.Value == connectionId)
                 _byAction.TryRemove(pair.Key, out _);
     }
+
+    // Story 1326 — the confirmations raised in an AG-UI run. They are answered only by the resume of their own thread,
+    // which checks their owner there; /mentor/approve refuses them with 404, before anything is answered. While one is
+    // marked its turn still waits, so the mark goes only once nothing waits.
+    private readonly ConcurrentDictionary<Guid, byte> _agUi = new();
+
+    /// <summary>An AG-UI run raised <paramref name="actionId"/>: only its resume answers it.</summary>
+    internal void MarkAgUi(Guid actionId) => _agUi[actionId] = 0;
+
+    /// <summary>Whether <paramref name="actionId"/> was raised in an AG-UI run and may still wait for its resume.</summary>
+    internal bool IsAgUi(Guid actionId) => _agUi.ContainsKey(actionId);
+
+    /// <summary>Forgets an AG-UI confirmation once nothing waits for it.</summary>
+    internal void ForgetAgUi(Guid actionId) => _agUi.TryRemove(actionId, out _);
 }

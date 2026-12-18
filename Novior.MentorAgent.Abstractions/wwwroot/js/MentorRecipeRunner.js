@@ -7,7 +7,8 @@
 // at a time, so that a virtualized grid renders the rows further down (recipe.row); after each scroll it waits for the
 // middle of the rows' view to show a row with its key, not only for the page to be still, as a grid on a busy server
 // renders them after a round trip (BUG-252); without a filter, on a grid that has drawn no row it may read yet, it
-// first waits for one. Nothing inside data-mentor-exclude
+// first waits for one. A filter the page does not answer, its rows read the same until `still` and none of them one
+// the step may read, is "no-answer", not "no-row": whether the row is there is not known (BUG-310). Nothing inside data-mentor-exclude
 // is read (recipe.row-excluded): excluded rows, and excluded key cells, are never compared; when every row found is
 // excluded the step answers "excluded" at once, whatever the key, so that the answer says nothing of what the area
 // holds, and nothing is typed in a filter nor scrolled. An excluded filter is not written either.
@@ -189,6 +190,7 @@ async function row(step, t) {
   const rows = allRows(step.selector);
   if (rows.length > 0 && rows.every(excluded)) return 'excluded';
   let found = rowWith(step, key);
+  let unanswered = false;   // BUG-310: the rows never changed after the filter was written
 
   if (!found && step.filter) {
     const filter = usable(step.filter);
@@ -196,7 +198,9 @@ async function row(step, t) {
     const before = readRows(step);
     const wrong = set(filter, String(step.value));
     if (wrong) return wrong;
-    found = await rowAfterChange(step, key, before, t);
+    const answer = await rowAfterChange(step, key, before, t);
+    found = answer.found;
+    unanswered = !answer.changed;
   }
 
   if (!found) {
@@ -225,7 +229,8 @@ async function row(step, t) {
     }
   }
 
-  if (!found) return 'no-row';
+  // BUG-310: rows that never changed and hold no key say nothing of the row; rows read to the end without it are no row.
+  if (!found) return unanswered && !readRows(step).split('\n').some(k => k) ? 'no-answer' : 'no-row';
   found.scrollIntoView({ block: 'center' });
   if (!step.target) return null;
   const target = found.querySelector(step.target);
@@ -359,16 +364,21 @@ async function waitFor(selector, max) {
  * gone or some more at either end, as a virtualized grid that measures itself once more draws them (BUG-298). A page
  * that shows its rows only once filtered, and answers without the key, ends at `still`; and so does one whose answer,
  * without the key, is a run of the rows it showed before, in their order.
+ * It answers the row, or none, and whether the rows read ever changed from those shown before the filter was written:
+ * rows that never changed until `still` are no answer of the page, as a server starved past the cap (BUG-310).
  */
 function rowAfterChange(step, key, before, t) {
+  const first = before;
+  let changed = false;
   return new Promise(resolve => {
     let timer = 0;
-    const done = found => { observer.disconnect(); clearTimeout(timer); clearTimeout(cap); resolve(found); };
+    const done = found => { observer.disconnect(); clearTimeout(timer); clearTimeout(cap); resolve({ found, changed }); };
     const observer = new MutationObserver(() => {
       const found = rowWith(step, key);
       if (found) { done(found); return; }
       clearTimeout(timer);
       const rows = readRows(step);
+      if (rows !== first) changed = true;
       if (rows === before) return;   // the same rows: not yet the filter's answer
       if (!before.trim() || shifted(before, rows)) {
         // No rows shown before: these are the table's own, drawn late; or the same rows drawn again, in their order.

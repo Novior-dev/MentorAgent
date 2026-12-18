@@ -412,15 +412,27 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
                 ? await _queryEmbedding.GetAsync(message, _embeddings, ct)
                 : (await _embeddings.GenerateAsync([message], cancellationToken: ct))[0].Vector;
 
+            // BUG-306. One vector for a message with two requests is dominated by one of them: "How many orders
+            // are pending? Then log the note 'reviewed' on order 1004." scored log_order_note below the line, and
+            // the note was never written. Each sentence is scored on its own too, and an action takes its best
+            // score, so a score only rises: what the whole message selected still travels.
+            var sentences = await SentenceVectorsAsync(message, ct);
+
             // Ranked first, cut second. The threshold says whether this message needs an action at
             // all; the ranking says which ones travel. A single action above the line used to be sent
             // alone — and when it was update_stock, for a question about how many units were in
             // stock, the model called it with 0 (BUG-099). The next best-ranked actions go with it.
             var ranked = candidates
-                .Select(f => (Tool: f, Score: Score(query.Span, f.Name)))
+                .Select(f => (Tool: f, Score: Score(query, sentences, f.Name)))
                 .OrderByDescending(x => x.Score)
                 .ToList();
             var aboveLine = ranked.Count(x => x.Score >= _minScore);
+            if (sentences.Count > 0)
+                _logger.LogDebug(
+                    "[MentorAgent] Tool filtering: {Count} sentences scored on their own too; above minScore only by a sentence: {Names}.",
+                    sentences.Count,
+                    string.Join(", ", ranked.Where(x => x.Score >= _minScore && Score(query.Span, x.Tool.Name) < _minScore)
+                                            .Select(x => x.Tool.Name)) is { Length: > 0 } names ? names : "none");
             var keep = aboveLine == 0 ? 0 : Math.Min(_maxTools, Math.Max(aboveLine, _minTools));
             var matched = ranked.Take(keep).Select(x => x.Tool).ToList();
             if (keep > aboveLine)
@@ -622,7 +634,7 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
                     continue;
                 }
 
-                var score = Score(query.Span, h.Key);
+                var score = Score(query, sentences, h.Key);
                 if (score >= _hostedMinScore)
                     hostedMatched.Add((h.Tool, h.Key));
 
@@ -798,6 +810,61 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
 
     private float Score(ReadOnlySpan<float> query, string key)
         => _toolEmbeddings.TryGetValue(key, out var e) ? Cosine(query, e.Span) : 0f;
+
+    /// <summary>The best score of the whole message and of each of its sentences (BUG-306).</summary>
+    private float Score(ReadOnlyMemory<float> query, IReadOnlyList<ReadOnlyMemory<float>> sentences, string key)
+    {
+        var best = Score(query.Span, key);
+        foreach (var sentence in sentences) best = Math.Max(best, Score(sentence.Span, key));
+        return best;
+    }
+
+    /// <summary>At most this many sentences of one message are scored on their own (BUG-306).</summary>
+    internal const int MaxScoredSentences = 4;
+
+    /// <summary>A shorter sentence ("OK.", "Grazie!") is not scored on its own: it asks for no action.</summary>
+    internal const int MinSentenceLength = 12;
+
+    // A sentence ends at '.', '?', '!' or ';' followed by white space, or at a line break: punctuation, which every
+    // language shares, not words such as "then". "1.5" and "v1.8.0" carry no space after the dot and stay whole.
+    private static readonly System.Text.RegularExpressions.Regex SentenceBreak = new(
+        @"(?<=[.?!;])\s+|\r?\n",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(200));
+
+    /// <summary>
+    /// The sentences of <paramref name="message"/> scored on their own: none when it has fewer than two of at
+    /// least <see cref="MinSentenceLength"/> characters, otherwise the first <see cref="MaxScoredSentences"/>.
+    /// </summary>
+    internal static IReadOnlyList<string> SentencesOf(string message)
+    {
+        var sentences = SentenceBreak.Split(message)
+            .Select(s => s.Trim())
+            .Where(s => s.Length >= MinSentenceLength)
+            .Take(MaxScoredSentences)
+            .ToList();
+        return sentences.Count >= 2 ? sentences : [];
+    }
+
+    /// <summary>
+    /// The vectors of the sentences of a message with more than one, in one call. If that call fails the whole
+    /// message alone decides, as before BUG-306, with a warning: the turn goes on.
+    /// </summary>
+    private async Task<IReadOnlyList<ReadOnlyMemory<float>>> SentenceVectorsAsync(string message, CancellationToken ct)
+    {
+        try
+        {
+            var sentences = SentencesOf(message);
+            if (sentences.Count == 0) return [];
+            return [.. (await _embeddings.GenerateAsync(sentences, cancellationToken: ct)).Select(e => e.Vector)];
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Fault(ex, "[MentorAgent] Tool filtering could not embed the sentences of a message with more than one — " +
+                      "the whole message alone decides which tools are sent.");
+            return [];
+        }
+    }
 
     private async Task EnsureToolEmbeddingsAsync(
         IReadOnlyList<(string Key, string Text)> entries, CancellationToken ct)

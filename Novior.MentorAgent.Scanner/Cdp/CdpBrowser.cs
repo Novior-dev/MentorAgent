@@ -141,6 +141,7 @@ internal sealed class CdpBrowser : IAsyncDisposable
         }
         catch
         {
+            using var tree = BrowserTree.Of(process);   // BUG-309: while the browser still runs
             try
             {
                 Stop(process, DefaultExitWait, KillTree);
@@ -149,7 +150,7 @@ internal sealed class CdpBrowser : IAsyncDisposable
             {
                 try
                 {
-                    EndAndDelete(job, profile, process);   // BUG-284, BUG-297
+                    EndAndDelete(job, profile, process, tree);   // BUG-284, BUG-297, BUG-309
                 }
                 finally
                 {
@@ -382,6 +383,8 @@ internal sealed class CdpBrowser : IAsyncDisposable
             return;
         }
 
+        // BUG-309: the browser's processes, also those out of its job, found by their parent while the browser still runs.
+        using var tree = BrowserTree.Of(_process);
         try
         {
             await _connection.SendAsync("Browser.close", null, null, TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
@@ -402,7 +405,7 @@ internal sealed class CdpBrowser : IAsyncDisposable
             // once the browser's processes have ended.
             try
             {
-                EndAndDelete(Job, _profile!, _process);
+                EndAndDelete(Job, _profile!, _process, tree);
             }
             finally
             {
@@ -453,14 +456,17 @@ internal sealed class CdpBrowser : IAsyncDisposable
     /// BUG-284: ends what of the browser is left in <paramref name="job"/>, deletes <paramref name="profile"/> once the
     /// browser's processes have ended, and closes the job. BUG-297: on Windows each of the job's processes, through the
     /// handles <see cref="BrowserJob.TerminateAndHold"/> holds, not the job's count, which drops before a process lets its
-    /// files go; and on every system the browser's own <paramref name="process"/>, also where there is no job.
+    /// files go; and on every system the browser's own <paramref name="process"/>, also where there is no job. BUG-309: and
+    /// on Windows the processes the browser started that its job does not hold, through the handles
+    /// <paramref name="tree"/> holds.
     /// </summary>
-    internal static void EndAndDelete(BrowserJob? job, string profile, Process process)
+    internal static void EndAndDelete(BrowserJob? job, string profile, Process process, BrowserTree tree)
     {
         try
         {
             job?.TerminateAndHold();
-            DeleteProfile(profile, () => HasEnded(process) && (job is null || job.Ended), JobWait);
+            tree.Hold();   // one started since, by a process of the browser's that still ran
+            DeleteProfile(profile, () => HasEnded(process) && (job is null || job.Ended) && tree.Ended, JobWait);
         }
         finally
         {

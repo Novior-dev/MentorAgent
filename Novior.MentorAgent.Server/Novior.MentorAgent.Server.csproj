@@ -22,7 +22,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Novior.MentorAgent\Novior.MentorAgent.csproj" />
+    <!-- Story 1557: the analyzers of the core package reach an application that references this package alone. By default
+         pack writes the dependency with exclude="Build,Analyzers"; build stays out, as before. -->
+    <ProjectReference Include="..\Novior.MentorAgent\Novior.MentorAgent.csproj" PrivateAssets="contentfiles;build" />
   </ItemGroup>
 
   <ItemGroup>
@@ -52,6 +54,9 @@
          and the Agent Framework hosting packages would add nothing but preview dependencies. -->
     <PackageReference Include="A2A.AspNetCore" Version="1.0.0-preview4" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
+    <!-- Story 1326: the AG-UI protocol's types and JSON only. Not AGUI.Server: its RunAgentInput adapter builds an
+         approved tool call from what the client sends, and the endpoint never reads that. -->
+    <PackageReference Include="AGUI.Abstractions" Version="1.0.1" />
   </ItemGroup>
 
 </Project>

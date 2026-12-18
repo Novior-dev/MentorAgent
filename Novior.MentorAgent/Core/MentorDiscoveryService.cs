@@ -79,6 +79,7 @@ internal sealed partial class MentorDiscoveryService
 
             WarnAboutUnconfirmedWrites(result);
             WarnAboutSharedToolNames(result);
+            WarnAboutUntrustedContentWithoutConfirmation();
 
             _cached = result;
             return result;
@@ -97,6 +98,21 @@ internal sealed partial class MentorDiscoveryService
 
     private bool IsReadOnly(bool declared, string toolName)
         => declared || _options.IsReadOnlyAction?.Invoke(toolName) == true;
+
+    /// <summary>
+    /// Story 1788 — <see cref="MentorOptions.ConfirmWritesAfterUntrustedContent"/> asks a person to confirm a write
+    /// after untrusted content; with <see cref="MentorOptions.RequireConfirmation"/> off nobody can be asked, so such a
+    /// write is refused instead. Said once at startup: whoever turned both switches may expect either.
+    /// </summary>
+    private void WarnAboutUntrustedContentWithoutConfirmation()
+    {
+        if (_options.ConfirmWritesAfterUntrustedContent && !_options.RequireConfirmation)
+            _logger.LogWarning(
+                "[MentorAgent] ConfirmWritesAfterUntrustedContent is on, but RequireConfirmation is off: nobody can be " +
+                "asked, so once the conversation has read content from a source the application does not control, every " +
+                "action that writes is refused (untrusted-content). Turn RequireConfirmation on to let the user confirm " +
+                "them, or trust the sources you control with IsTrustedContentSource.");
+    }
 
     /// <summary>
     /// Story 198: the writes that run without anyone confirming them, said once at startup, in two lists
@@ -222,7 +238,8 @@ internal sealed partial class MentorDiscoveryService
                 ConfirmationDeclared: registration.Confirmation is not null,
                 EnabledByDefault: registration.Enabled,
                 Origin: registration.Message?.Origin ?? MentorActionOrigins.Fluent,
-                Message: registration.Message));
+                Message: registration.Message,
+                ReadsUntrustedContent: registration.ReadsUntrustedContent));
         }
 
         if (_options.Actions.Count > 0)
@@ -477,7 +494,8 @@ internal sealed partial class MentorDiscoveryService
                     ReadOnly: mentorAttr.ReadOnly,
                     IsMentorAction: true,
                     ConfirmationDeclared: mentorAttr.RequiresConfirmationDeclared,
-                    EnabledByDefault: mentorAttr.Enabled
+                    EnabledByDefault: mentorAttr.Enabled,
+                    ReadsUntrustedContent: mentorAttr.ReadsUntrustedContent
                 ));
                 continue;
             }

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Story 1557: the analyzers that check rules of ACTION-RULES.md when the application compiles (MENTORAR…). They are
+       not a package of their own: Novior.MentorAgent builds this project and carries its DLL in analyzers/dotnet/cs, where
+       the compiler of every project that references the package loads it. -->
+  <PropertyGroup>
+    <!-- The compiler loads analyzers built for netstandard2.0, in Visual Studio and in the dotnet CLI alike. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <!-- The usings are written in each file: the implicit ones are those of an application. -->
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- RS2008 asks for the analyzer release files: the codes, and the version that brought each one, are in CHANGELOG.md. -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+    <!-- RS1004 suggests Visual Basic too: the core package carries the analyzers in analyzers/dotnet/cs, for C# only. -->
+    <NoWarn>$(NoWarn);RS1004</NoWarn>
+    <!-- Not packed, so nothing to compare with a baseline: the DLL travels in the core package, which is validated. -->
+    <EnablePackageValidation>false</EnablePackageValidation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 4.5.0: the compiler API these analyzers need, and old enough that every SDK that builds net10.0 runs them. All its
+         dependencies are in the machine cache. PrivateAssets: never a dependency of the core project that references this
+         one, nor of its package. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.5.0" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

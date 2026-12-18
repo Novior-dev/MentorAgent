@@ -20,4 +20,9 @@ public enum MentorActionSurface
 
     /// <summary>A task from another agent, over A2A.</summary>
     A2A = 4,
+
+    /// <summary>
+    /// The AG-UI endpoint (<c>MapMentorAgentAgUi</c>): a chat component that speaks the AG-UI protocol, for a person.
+    /// </summary>
+    AgUi = 5,
 }

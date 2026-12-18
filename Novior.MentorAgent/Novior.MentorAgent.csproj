@@ -32,6 +32,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Story 1557: the analyzers of the action rules (MENTORAR001 and the following), built with this project and
+         carried in its package in analyzers/dotnet/cs, where the compiler of every project that references the package
+         loads them. Not a reference of this assembly and not a dependency of the package. -->
+    <ProjectReference Include="..\Novior.MentorAgent.Analyzers\Novior.MentorAgent.Analyzers.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
+    <None Include="..\Novior.MentorAgent.Analyzers\bin\$(Configuration)\netstandard2.0\Novior.MentorAgent.Analyzers.dll" Pack="true" PackagePath="analyzers\dotnet\cs\" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Novior.MentorAgent.Abstractions\Novior.MentorAgent.Abstractions.csproj" />
   </ItemGroup>
 
@@ -62,7 +70,7 @@
     <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.28.0" />
     <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="10.0.16" />
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
-    <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="11.1.0" />
     <!-- Story 159: MentorVectorStoreRagSource reads any collection of Microsoft.Extensions.VectorData. Agent Framework
          brings this package already (Microsoft.Agents.AI 1.28.0); referenced here at the same version so that the
          public API does not hang on a transitive dependency. -->

@@ -106,6 +106,30 @@ internal sealed class MentorTurnContext
         _answerers.Clear();
         RefusalCode = null;
         RefusalText = null;
+        ExposedBy = null;
+    }
+
+    /// <summary>
+    /// Story 1788 — the first source the application does not control whose content the conversation has read: an MCP
+    /// server or a remote agent (<see cref="Options.MentorOptions.ConfirmWritesAfterUntrustedContent"/>).
+    /// <see langword="null"/> while it has read none. Cleared with every turn, then set again from the conversation's
+    /// session, which keeps it for the turns that follow.
+    /// </summary>
+    internal string? ExposedBy
+    {
+        get => Volatile.Read(ref _exposedBy);
+        private set => Volatile.Write(ref _exposedBy, value);
+    }
+
+    private string? _exposedBy;
+
+    /// <summary>
+    /// Story 1788 — the conversation has read content from <paramref name="source"/>; the first one stays. Calls of one
+    /// model response can end together.
+    /// </summary>
+    internal void Expose(string source)
+    {
+        if (!string.IsNullOrEmpty(source)) Interlocked.CompareExchange(ref _exposedBy, source, null);
     }
 
     /// <summary>

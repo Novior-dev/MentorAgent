@@ -630,6 +630,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     /// </summary>
     private async Task RunTurnAsync(ChatMessage userTurn, AgentSession session, CancellationToken ct)
     {
+        // Story 1788 — untrusted content the conversation read in an earlier turn is still in the history the model reads.
+        if (_options.ConfirmWritesAfterUntrustedContent) UntrustedContentSources.Load(Turn, session);
         try
         {
             await RunApprovalRoundsAsync(userTurn, session, ct);
@@ -637,6 +639,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         finally
         {
             EndConfirmedCallsLeft(ct);
+            if (_options.ConfirmWritesAfterUntrustedContent) UntrustedContentSources.Save(Turn, session);
         }
     }
 
@@ -988,6 +991,17 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         {
             foreach (var c in update.Contents)
             {
+                // Story 1788 — a hosted MCP server's tool, or the web search, runs on the provider and its result goes
+                // straight to the model: the conversation is exposed to it from its call, before any call of the same
+                // response reaches the gate.
+                if (_options.ConfirmWritesAfterUntrustedContent)
+                    UntrustedContentSources.Expose(_options, Turn, c switch
+                    {
+                        McpServerToolCallContent mcp => mcp.ServerName,
+                        WebSearchToolCallContent     => UntrustedContentSources.WebSearch,
+                        _                            => null,
+                    }, _logger);
+
                 // Hosted tools (#15) run on the provider, so their activity only ever shows up here —
                 // the function-calling middleware never sees them.
                 if (hosted.Handle(c)) { GroundingActivityInLastTurn++; _notToCheckThisTurn = true; continue; }
@@ -1931,6 +1945,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             _mcpTools = await _mcpToolsBuilder.BuildAsync(NamesTaken(_discoveryResult), ct);
             // Story 1877 — the gate names the server of each of them in its requests and decisions.
             _uiMiddleware.McpServerOfTool = new Dictionary<string, string>(_mcpToolsBuilder.ServerOfTool, StringComparer.Ordinal);
+            // Story 1788 — and which of them only read: a call to one of those is no write after untrusted content.
+            _uiMiddleware.McpReadOnlyTools = _mcpToolsBuilder.ReadOnlyToolNames
+                .Where(n => !_mcpToolsBuilder.NotReadOnlyToolNames.Contains(n)).ToHashSet(StringComparer.Ordinal);
             // Story 760 — and the roles their servers' Tools give them, offered and checked as an action's.
             _uiMiddleware.McpRolesOfTool = new Dictionary<string, string[]>(_mcpToolsBuilder.RolesOfTool, StringComparer.Ordinal);
             // Story 2215 — and the application's governor decides them as it decides the actions, for this session: whether
@@ -3717,6 +3734,26 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         => DelegationResult(response, logger, requestedSpecialist: null, remoteAgentNames: []);
 
     /// <summary>
+    /// What the coordinator is told to put in <c>request</c> when it calls <c>route_to_specialist</c> (BUG-306).
+    /// Handed a message that asked for two things — a list of orders and a note on one of them — the coordinator
+    /// passed on the whole message; the specialist answered the first half and said it could not do the second,
+    /// which was one of the coordinator's own actions, and the coordinator relayed that.
+    /// </summary>
+    internal const string OwnPartOfTheRequest =
+        "Only the part of the user's request that belongs to the specialist; leave out what one of your own " +
+        "tools does, and do that part yourself";
+
+    /// <summary>
+    /// What follows an answer of this application's own specialists (BUG-306), for the same case seen from the other
+    /// end: a request handed on whole, and a specialist that did its part and said the rest was not for it. The
+    /// specialist's "I can't" is about its tools, not the coordinator's. Like BUG-076's rule it travels in the result.
+    /// </summary>
+    internal const string OwnToolsNote =
+        "[Note for you, not text for the user — the specialist answered with its own tools only. If the user also " +
+        "asked for something one of your own tools does, do it now, before you answer; do not repeat what the " +
+        "specialist already did.]";
+
+    /// <summary>
     /// The same, for a host that has remote agents — so the result can also say <b>whose</b> the
     /// answer is.
     ///
@@ -3794,8 +3831,16 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
 
             var answeredBy = Authors(spoken);
             answered?.Invoke(answeredBy);   // story 1942
+
+            // BUG-306: a specialist of this application answers with its own tools only, and says it cannot do
+            // the rest — which may be one of the coordinator's own actions. Not after an answer that is all a
+            // remote agent's: that system was asked, and the coordinator's tools are not what it lacks.
+            var local = answeredBy.Count == 0
+                        || answeredBy.Any(n => !remoteAgentNames.Contains(n, StringComparer.OrdinalIgnoreCase));
+
             return AnswerSource(answeredBy, tookPart, requestedSpecialist, remoteAgentNames, logger)
-                   + string.Join("\n\n", fromSpecialists);
+                   + string.Join("\n\n", fromSpecialists)
+                   + (local ? "\n\n" + OwnToolsNote : string.Empty);
         }
 
         // The workflow swallows a specialist's exception into an ErrorContent (and, with
@@ -4762,6 +4807,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 var turn = Turn;
                 var stateService = _stateService;
                 var catalog = _sp.GetService<MentorAgentCatalog>();
+                var options = _options;
 
                 // Which specialists are another system (BUG-082): the ones this turn was TOLD about
                 // — configured, or built. A peer that was down when the session was built is in every
@@ -4776,7 +4822,10 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 ];
 
                 var handoffTool = AIFunctionFactory.Create(
-                    async ([System.ComponentModel.Description("The user request to route to the appropriate specialist")] string request,
+                    // BUG-306: "the user request" read as "the whole message". Handed a compound message, the
+                    // specialist answered its own half and said it could not do the other, which was one of
+                    // the coordinator's own actions — and the coordinator relayed that.
+                    async ([System.ComponentModel.Description(OwnPartOfTheRequest)] string request,
                            [System.ComponentModel.Description("Name of the specialist to use, when the user named one or one clearly fits; omit to let the router choose")] string? specialist = null,
                            CancellationToken cancellationToken = default) =>
                         DelegationResult(
@@ -4798,6 +4847,10 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                                                  || declared.Contains(name, StringComparer.OrdinalIgnoreCase);
                                     turn.AnnounceAnswerer(stateService, new MentorAnswerer(
                                         remote ? MentorAnswererKind.Remote : MentorAnswererKind.Specialist, name));
+                                    // Story 1788 — another system's answer is content the application does not control,
+                                    // also from an agent a source built and declared remote, which no A2A client of
+                                    // MentorAgent's wraps.
+                                    if (remote) UntrustedContentSources.Expose(options, turn, name, logger);
                                 }
                             }),
                     name: "route_to_specialist",
@@ -4834,10 +4887,15 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             // per-call schema tokens. Keep it as the writer only when auto-capture can't run (Path B
             // without a classifier, or opt-out). The condition is the extraction's own: up to 1.0.0
             // this one tested ChatClient alone, so Path B with a ClassifierChatClient had two writers.
-            // Forget is always available (user-initiated).
+            // Forget is available whenever a person can ask for it (user-initiated). Not to a task from another
+            // agent (BUG-311): the caller is a program, and the second attempt of an A2A reply that called no tool
+            // is required to call one. For a greeting the model picked forget_all, the user's erasure: 11 tasks in
+            // 12 on 1.7.0. The flag is set by MentorAgentA2AHandler before the turn, and this build is lazy, so it
+            // is read in time, as for the remote agents.
             if (!_options.MemoryAutoCaptureRuns)
                 tools.Add(BuildRememberTool());
-            tools.Add(BuildForgetTool());
+            if (_sp.GetService<MentorTurnOrigin>()?.FromAnotherAgent != true)
+                tools.Add(BuildForgetTool());
         }
 
         // BUG-195: one tool per name, or the framework fails every turn. Before the markers, which then mark

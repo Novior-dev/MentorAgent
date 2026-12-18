@@ -245,7 +245,8 @@ public sealed class TemplateBuildTests
             """;
     }
 
-    internal static async Task DotnetAsync(string directory, params string[] arguments)
+    /// <summary>Runs dotnet in <paramref name="directory"/>, fails the test if it fails, and returns what it wrote.</summary>
+    internal static async Task<string> DotnetAsync(string directory, params string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet")
         {
@@ -290,5 +291,6 @@ public sealed class TemplateBuildTests
         var output = (await stdout) + (await stderr);
         var tail = string.Join(Environment.NewLine, output.Split('\n').TakeLast(60));
         process.ExitCode.Should().Be(0, $"dotnet {string.Join(' ', arguments)} failed:{Environment.NewLine}{tail}");
+        return output;
     }
 }

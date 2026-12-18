@@ -2709,3 +2709,14 @@
     gap: 6px;
     padding-top: 2px;
 }
+
+/* BUG-307: a phone zooms the page into a field whose text is under 16 px when it is tapped, and leaves it zoomed.
+   On a touch screen the widget's fields and the dashboard's model list are 16 px; with a mouse they keep their size.
+   Last in the file, so it comes after every rule that sets their size. */
+@media (pointer: coarse) {
+    .bm-input,
+    .bm-attach-url__input,
+    .bm-dash__select {
+        font-size: 16px;
+    }
+}

@@ -548,6 +548,11 @@ internal sealed class MentorAgentUIMiddleware
         var marked = !blocking && ApprovalMarked?.Contains(toolName) == true;
         var asks = (declared && (!marked || confirmation.Required)) || policy.Result == PolicyResult.Confirm;
 
+        // Story 1788 — a write after untrusted content with RequireConfirmation off has nobody to ask. Whoever turned
+        // ConfirmWritesAfterUntrustedContent on asked for a person to decide it: refused, not run unasked.
+        if (call.ExposedBy is { } exposedBy && !_options.RequireConfirmation)
+            return RefusedAfterUntrustedContent(call, exposedBy);
+
         // A task from another agent has nobody to confirm anything: waiting here held the task until the calling
         // agent gave up. Refuse at once, and say why — before Allowed, so the decisions read as the MCP server's, where
         // nobody can confirm either: Denied alone.
@@ -557,7 +562,7 @@ internal sealed class MentorAgentUIMiddleware
                 "[MentorAgent:A2A] '{Name}' needs confirmation; a task from another agent has nobody to ask — not run.",
                 toolName);
             call.Confirmation = "unavailable";
-            Decide(call, MentorActionOutcome.Denied, MentorActionReasons.NobodyToConfirm, detail: policy.Reason);
+            Decide(call, MentorActionOutcome.Denied, MentorActionReasons.NobodyToConfirm, detail: policy.Reason ?? call.ExposedBy);
             return MentorUtils.ToolError(MentorPromptTexts.For(Lang).NobodyToConfirm);
         }
 
@@ -596,8 +601,12 @@ internal sealed class MentorAgentUIMiddleware
             _logger.LogDebug("[MentorAgent] Confirmation required for tool '{Name}' (ActionId={Id})", toolName, actionId);
             call.ConfirmationId = actionId;
             call.Confirmation   = "requested";
+            // Story 1788 — a confirmation the action asks for only because the conversation read untrusted content says
+            // so, and names the source.
             Decide(call, MentorActionOutcome.ConfirmationRequested,
-                declared ? MentorActionReasons.Operator : MentorActionReasons.Policy, detail: policy.Reason);
+                call.ExposedBy is not null ? MentorActionReasons.UntrustedContent
+                : declared ? MentorActionReasons.Operator : MentorActionReasons.Policy,
+                detail: call.ExposedBy ?? policy.Reason);
 
             // Commit any streaming text already received so the user sees the AI's
             // explanation BEFORE the confirmation banner appears.
@@ -704,6 +713,11 @@ internal sealed class MentorAgentUIMiddleware
                 ConfirmedBy    = call.ConfirmedBy,
             }
             : null;
+
+        // Story 1788 — what a tool of an MCP server returns, its error included, is content the application does not
+        // control, and so is what an action declared to read such content returns: from here the conversation is
+        // exposed to it, before the model reads it.
+        ExposeToSource(call);
 
         object? result;
         try
@@ -873,6 +887,13 @@ internal sealed class MentorAgentUIMiddleware
     /// the orchestrator when it builds them.
     /// </summary>
     internal IReadOnlyDictionary<string, string>? McpServerOfTool { get; set; }
+
+    /// <summary>
+    /// Story 1788 — the tools of the MCP servers the coordinator was built with that only read: their server marks them
+    /// <c>readOnlyHint</c>, or their rules say <c>ReadOnly</c>, and no other server's tool of the same name writes. Set by
+    /// the orchestrator with <see cref="McpServerOfTool"/>.
+    /// </summary>
+    internal IReadOnlySet<string>? McpReadOnlyTools { get; set; }
 
     /// <summary>
     /// Story 760 — the roles of the tools of the MCP servers the coordinator was built with, by the tool's name, from their
@@ -1255,9 +1276,87 @@ internal sealed class MentorAgentUIMiddleware
 
         var asks = _confirmations.RequiresApproval(call.ToolName, call.Method, atTheCall);
         call.ConfirmationFromOutside = asks != _confirmations.CodeRequiresApproval(call.ToolName, call.Method);
+
+        // Story 1788 — a write that would run unasked asks once the conversation has read untrusted content, whatever the
+        // governor answered. Required: no auto-approval rule of Native mode lets it through, and in Native mode, where
+        // the framework did not stop for it, the gate asks (BUG-203).
+        if (!asks && UntrustedSourceBefore(call) is { } source)
+        {
+            call.ExposedBy = source;
+            _logger.LogInformation(
+                "[MentorAgent] '{Name}' writes, and the conversation has read content from '{Source}', a source the " +
+                "application does not control: {What} (ConfirmWritesAfterUntrustedContent).",
+                call.ToolName, source,
+                _options.RequireConfirmation ? "it asks for confirmation" : "RequireConfirmation is off, so it is refused");
+            return new(true, true);
+        }
+
         return new(asks, asks && (atTheCall == MentorConfirmationChoice.Required
                                   || _confirmations.RequiredForTheSession(call.ToolName, call.Method)));
     }
+
+    /// <summary>
+    /// Story 1788 — the untrusted source the conversation has read content from, when the call writes and
+    /// <see cref="MentorOptions.ConfirmWritesAfterUntrustedContent"/> is on; <see langword="null"/> otherwise. A write is
+    /// an action of the application not declared read-only, or a tool of an MCP server that neither its server's
+    /// <c>readOnlyHint</c> nor its rules say only reads. MentorAgent's own tools, a team, and a UI action of the page are
+    /// not decided here. With <see cref="MentorOptions.RequireConfirmation"/> off nobody can be asked, and the gate
+    /// refuses such a write instead (<see cref="RefusedAfterUntrustedContent"/>).
+    /// </summary>
+    private string? UntrustedSourceBefore(GateCall call)
+    {
+        if (!_options.ConfirmWritesAfterUntrustedContent || call.PageAction) return null;
+        if (Turn?.ExposedBy is not { } source) return null;
+
+        var writes = ProvenanceOf(call.ToolName, call.AgentKind, pageAction: false).Provenance switch
+        {
+            MentorActionProvenance.McpServer   => McpReadOnlyTools?.Contains(call.ToolName) != true,
+            MentorActionProvenance.Application => !IsTeamTool(call.ToolName, StringComparison.Ordinal)
+                                                  && !_confirmations.IsDeclaredReadOnly(call.ToolName),
+            _                                  => false,
+        };
+        return writes ? source : null;
+    }
+
+    /// <summary>
+    /// Story 1788 — with <see cref="MentorOptions.RequireConfirmation"/> off, a write after untrusted content has nobody
+    /// to ask, and whoever turned <see cref="MentorOptions.ConfirmWritesAfterUntrustedContent"/> on asked for a person to
+    /// decide it: it is refused rather than run. Denied, <see cref="MentorActionReasons.UntrustedContent"/>, the source
+    /// in <c>Detail</c>.
+    /// </summary>
+    private object? RefusedAfterUntrustedContent(GateCall call, string source)
+    {
+        call.Confirmation = "unavailable";
+        Decide(call, MentorActionOutcome.Denied, MentorActionReasons.UntrustedContent, detail: source);
+        return MentorUtils.ToolError(MentorPromptTexts.For(Lang).RefusedAfterUntrustedContent);
+    }
+
+    /// <summary>
+    /// Story 1788 — a call to a tool of an MCP server the application does not trust, or to an action of the application
+    /// declared to return content it does not control (<c>[MentorAction(ReadsUntrustedContent = true)]</c>,
+    /// <see cref="MentorOptions.IsUntrustedContentAction"/>), exposes the conversation to what it returns
+    /// (<see cref="MentorOptions.ConfirmWritesAfterUntrustedContent"/>). The source is the server's name, or the action's.
+    /// </summary>
+    private void ExposeToSource(GateCall call)
+    {
+        if (!_options.ConfirmWritesAfterUntrustedContent || call.PageAction || Turn is null) return;
+        var source = ProvenanceOf(call.ToolName, call.AgentKind, pageAction: false) switch
+        {
+            (MentorActionProvenance.McpServer, { } server) => server,
+            (MentorActionProvenance.Application, _) when !IsTeamTool(call.ToolName, StringComparison.Ordinal)
+                                                         && ReadsUntrustedContent(call) => call.ToolName,
+            _ => null,
+        };
+        UntrustedContentSources.Expose(_options, Turn, source, _logger);
+    }
+
+    /// <summary>
+    /// Story 1788 — whether the application declares that what the action a call runs returns is content it does not
+    /// control: the called method's attribute or registration, or the predicate by name.
+    /// </summary>
+    private bool ReadsUntrustedContent(GateCall call)
+        => Discovered(call)?.ReadsUntrustedContent == true
+           || UntrustedContentSources.IsUntrustedContentAction(_options, call.ToolName, _logger);
 
     /// <summary>
     /// The discovered action a call runs: the called method's, or the first of its name. None for a UI action of the page
@@ -1515,6 +1614,7 @@ internal sealed class MentorAgentUIMiddleware
         MentorActionSurface.Sse       => "sse",
         MentorActionSurface.Mcp       => "mcp",
         MentorActionSurface.A2A       => "a2a",
+        MentorActionSurface.AgUi      => "ag-ui",
         _                             => surface.ToString().ToLowerInvariant(),
     };
 

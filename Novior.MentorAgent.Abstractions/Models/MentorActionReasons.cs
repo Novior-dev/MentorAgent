@@ -63,6 +63,17 @@ public static class MentorActionReasons
     public const string ConfirmationTimeout = "confirmation-timeout";
 
     /// <summary>
+    /// <see cref="MentorActionOutcome.ConfirmationRequested"/>: the action writes, and asks for the confirmation it does
+    /// not ask for itself because the conversation has read content from a source the application does not control
+    /// (<c>MentorOptions.ConfirmWritesAfterUntrustedContent</c>). <see cref="MentorActionDecision.Detail"/> names the
+    /// source: the MCP server, the remote agent, the action of the application that read it, or <c>web-search</c>. The
+    /// answer is then <see cref="Operator"/>'s, as for any other. Also <see cref="MentorActionOutcome.Denied"/>, with the
+    /// same <see cref="MentorActionDecision.Detail"/>, when <c>MentorOptions.RequireConfirmation</c> is off: nobody can
+    /// be asked, so such a write is refused.
+    /// </summary>
+    public const string UntrustedContent = "untrusted-content";
+
+    /// <summary>
     /// <see cref="MentorActionOutcome.Blocked"/>: an <c>IMentorActionPolicy</c> stopped the call.
     /// <see cref="MentorActionOutcome.ConfirmationRequested"/>: a policy asked for the confirmation, which the action
     /// does not ask for itself; the answer is then <see cref="Operator"/>'s, as for any other.

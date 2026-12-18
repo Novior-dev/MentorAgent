@@ -18,6 +18,8 @@
     Localization: uses MentorLocalizer from DI (Blazor Server picks up options.Language automatically).
     In WASM there is no MentorAgent DI, so pass Language to translate — otherwise it falls back to English.
 
+    ShowConsoleLink (off by default) adds a line with a link to the console's page; the dashboard sends nothing.
+
     Charts are inline SVG (no JS, no external libs) so they render in Blazor Server and WASM under a
     strict CSP, and are theme-aware via CSS variables.
 *@
@@ -213,6 +215,11 @@ else
                 _snapshot.ModelId ?? "—",
                 _snapshot.GeneratedAt.LocalDateTime.ToString("g"))
         </p>
+
+        @if (ShowConsoleLink)
+        {
+            <p class="bm-dash__foot">@_loc.Get("dash.console") <a href="@ConsoleLinkUrl" target="_blank" rel="noopener noreferrer">@_loc.Get("dash.consolelink")</a></p>
+        }
     </div>
 }
 
@@ -231,6 +238,16 @@ else
     /// follows <c>options.Language</c>. In WASM (no MentorAgent DI) pass it explicitly; default is English.
     /// </summary>
     [Parameter] public MentorLanguage? Language { get; set; }
+
+    /// <summary>
+    /// Shows a line under the figures with a link to the console's page: this dashboard shows one application, the
+    /// console shows them all. The link opens in a new tab, with no query and no referrer, and the dashboard sends
+    /// nothing. It is not shown while there are no figures. Off by default.
+    /// </summary>
+    [Parameter] public bool ShowConsoleLink { get; set; }
+
+    // A fixed address, with no query and no fragment: the link carries nothing about this application.
+    private const string ConsoleLinkUrl = "https://docs.mentoragent.net/console/from-the-dashboard";
 
     private IMentorMetrics? _metricsSvc;
     private IMentorMetricsStore? _store;

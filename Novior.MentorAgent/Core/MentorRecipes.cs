@@ -145,11 +145,16 @@ internal interface IMentorRecipeRunner
 /// A recipe that could not be done (<c>recipe.element-missing</c>), and the gate says so. <paramref name="off"/>: the
 /// reason says the recipe does not work on its page, and it is off for the session at least (BUG-287); otherwise the
 /// model may try again with other values. A browser on another page than the one that offered it ran nothing
-/// (<see cref="MentorRecipeRegistry.WrongPage"/>, BUG-286), and the recipe stays on.
+/// (<see cref="MentorRecipeRegistry.WrongPage"/>, BUG-286), and the recipe stays on. A page that did not answer a row
+/// step's filter in time (<see cref="MentorRecipeRegistry.NoAnswer"/>, BUG-310) says nothing of the row: the model is
+/// told so, and not that the element is missing.
 /// </summary>
 internal sealed class MentorRecipeNotDoneException(string recipe, int step, string reason, bool off)
     : Exception(reason == MentorRecipeRegistry.WrongPage
         ? $"The recipe '{recipe}' was not run: the user's browser is no longer on the page that offers it."
+        : reason == MentorRecipeRegistry.NoAnswer
+        ? $"The recipe '{recipe}' could not be done: step {step + 1}, the page did not answer its filter within 5 seconds, " +
+          "so whether the row is there is not known. It is still on: try again, or tell the user the page is slow."
         : $"The recipe '{recipe}' could not be done: step {step + 1}, the element is {reason}. " +
           (off ? "It is now off; do not try it again." : "It is still on: check the values before trying it again."))
 {
@@ -326,6 +331,12 @@ internal sealed class MentorRecipeRegistry
     /// nothing, and the recipe works.
     /// </summary>
     internal const string WrongPage = "wrong-page";
+
+    /// <summary>
+    /// BUG-310 — what the runner answers when a row step wrote the page's filter and the rows it reads never changed
+    /// within the step's wait: the page did not answer, and whether the row is there is not known.
+    /// </summary>
+    internal const string NoAnswer = "no-answer";
 
     // ── BUG-287: who turns a recipe off ────────────────────────────────────────────
 

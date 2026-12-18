@@ -374,6 +374,55 @@ public sealed class AccessibilityBrowserTests
             """)).Should().Be("clear", "the launcher does not cover the open panel");
     }
 
+    // ── BUG-307: a phone zooms into a field whose text is under 16 px ─────────────────────────────
+
+    /// <summary>The fields of the widget and the dashboard's model list, with the size the browser draws their text at.</summary>
+    private const string FieldSizes = """
+        (() => {
+          if (!document.querySelector('.bm-dash__select')) {
+            const s = document.createElement('select'); s.className = 'bm-dash__select'; s.setAttribute('aria-label', 'Model');
+            s.appendChild(new Option('gpt')); document.querySelector('main').appendChild(s);
+          }
+          return ['.bm-input', '.bm-attach-url__input', '.bm-dash__select']
+            .map(f => f + ' ' + getComputedStyle(document.querySelector(f)).fontSize).join(', ');
+        })()
+        """;
+
+    [BrowserTheory]
+    [InlineData(MentorTheme.Default)]
+    [InlineData(MentorTheme.Dark)]
+    [InlineData(MentorTheme.Minimal)]
+    public async Task On_a_touch_screen_every_field_is_at_least_16_px_so_the_phone_does_not_zoom_into_it(MentorTheme theme)
+    {
+        await using var site = await WidgetSite.OpenAsync(o => { o.Theme = theme; o.EnableImageInput = true; });
+        await site.TouchAsync();
+        // A mark on the page: if the field is measured on another page, the message says so.
+        await site.TextAsync("window.__touchPage = true; 'ok'");
+        await site.OpenPanelAsync();
+        await site.TextAsync("[...document.querySelectorAll('.bm-attach-btn')].pop().click(); 'ok'");
+        await site.UntilAsync("!!document.querySelector('.bm-attach-url__input')", "the URL's field did not open");
+
+        var sizes = await site.TextAsync(FieldSizes);
+        // Once seen in a full run and never again in 140 runs under load: the message tells whether the browser was
+        // still a touch screen at the measure, on the same page, so the next red says which it was.
+        var measured = await site.TextAsync("`coarse=${matchMedia('(pointer: coarse)').matches} same page=${window.__touchPage === true} inputs=${document.querySelectorAll('.bm-input').length}`");
+        sizes.Should().Be(".bm-input 16px, .bm-attach-url__input 16px, .bm-dash__select 16px",
+            $"under 16 px a phone zooms the page into the field it taps and leaves it zoomed (BUG-307), {theme} theme; at the measure {measured}");
+    }
+
+    [BrowserFact]
+    public async Task With_a_mouse_the_fields_keep_their_size()
+    {
+        await using var site = await WidgetSite.OpenAsync(o => o.EnableImageInput = true);
+        (await site.TextAsync("String(matchMedia('(pointer: coarse)').matches)")).Should().Be("false", "the browser has a mouse");
+        await site.OpenPanelAsync();
+        await site.TextAsync("[...document.querySelectorAll('.bm-attach-btn')].pop().click(); 'ok'");
+        await site.UntilAsync("!!document.querySelector('.bm-attach-url__input')", "the URL's field did not open");
+
+        (await site.TextAsync(FieldSizes)).Should().Be(".bm-input 13.5px, .bm-attach-url__input 12px, .bm-dash__select 12px",
+            "the larger text is for a touch screen only");
+    }
+
     // ── The defects of the 1059 audit not covered above (A2, A5, A6, A7, A11, A12) ──────────
 
     [BrowserFact]
@@ -736,6 +785,16 @@ internal sealed class WidgetSite : IAsyncDisposable
             ["width"] = width, ["height"] = height, ["deviceScaleFactor"] = 1, ["mobile"] = width < 480,
         }, CancellationToken.None);
         await Task.Delay(200);
+    }
+
+    /// <summary>A touch screen, as a phone's: the browser's pointer is coarse and nothing hovers (BUG-307).</summary>
+    internal async Task TouchAsync()
+    {
+        await Browser.SendCommandAsync("Emulation.setTouchEmulationEnabled", new System.Text.Json.Nodes.JsonObject
+        {
+            ["enabled"] = true, ["maxTouchPoints"] = 5,
+        }, CancellationToken.None);
+        await UntilAsync("matchMedia('(pointer: coarse)').matches", "the browser did not take a touch screen's pointer");
     }
 
     /// <summary>Opens the panel with the launcher, as the user does, and waits for its input.</summary>

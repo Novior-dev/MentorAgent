@@ -117,6 +117,7 @@ public sealed class MentorActionRegistrations
             action.IsReadOnly, [.. action.Roles], action.Enabled, action.Page, action.ProactiveHint)
         {
             ToolName = ToolName(action, MentorUtils.ToSnakeCase(info.Name), $"{type.Name}.{method}"),
+            ReadsUntrustedContent = action.IsUntrustedContentReader,
         });
         return this;
     }
@@ -220,6 +221,7 @@ public sealed class MentorActionRegistrations
         {
             ToolName = ToolName(action, MentorUtils.ToSnakeCase(message.Name), $"the {what} {message.Name}"),
             Message = binding,
+            ReadsUntrustedContent = action.IsUntrustedContentReader,
         });
         return this;
     }
@@ -299,6 +301,9 @@ public sealed class MentorActionRegistrations
 
         /// <summary>The command or the query it sends; <see langword="null"/> for a method.</summary>
         public MentorMessageBinding? Message { get; init; }
+
+        /// <summary>Story 1788 — what it returns is content the application does not control.</summary>
+        public bool ReadsUntrustedContent { get; init; }
     }
 }
 
@@ -315,6 +320,7 @@ public sealed class MentorActionBuilder
     internal string? CategoryValue { get; private set; }
     internal bool? Confirmation { get; private set; }
     internal bool IsReadOnly { get; private set; }
+    internal bool IsUntrustedContentReader { get; private set; }
     internal IReadOnlyList<string> Roles { get; private set; } = [];
     internal bool Enabled { get; private set; } = true;
     internal string? Page { get; private set; }
@@ -370,6 +376,17 @@ public sealed class MentorActionBuilder
     public MentorActionBuilder ReadOnly()
     {
         IsReadOnly = true;
+        return this;
+    }
+
+    /// <summary>
+    /// What the action returns is content the application does not control, as for
+    /// <c>[MentorAction(ReadsUntrustedContent = true)]</c>: with <see cref="MentorOptions.ConfirmWritesAfterUntrustedContent"/>
+    /// on, once it has been called every action that writes asks for confirmation for the rest of the conversation.
+    /// </summary>
+    public MentorActionBuilder ReadsUntrustedContent()
+    {
+        IsUntrustedContentReader = true;
         return this;
     }
 

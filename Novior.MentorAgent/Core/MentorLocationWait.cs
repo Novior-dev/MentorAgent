@@ -43,7 +43,9 @@ internal sealed class MentorLocationWait : IDisposable
         }
         catch (TimeoutException)
         {
-            return false;
+            // BUG-308: the browser may have said so before the time was up, and only the end of this wait came late,
+            // queued behind a busy thread pool, which the timer that ends it does not wait for.
+            return _arrived.Task.IsCompleted;
         }
     }
 

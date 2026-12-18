@@ -99,6 +99,9 @@ public static class ServerServiceExtensions
         // the confirmation is raised in one DI scope and answered from another.
         services.AddSingleton<MentorApprovalOwners>();
 
+        // Story 1326 — the scopes of the AG-UI threads. Created only when MapMentorAgentAgUi is called.
+        services.AddSingleton<Endpoints.MentorAgUiThreads>();
+
         // ── User identity bridge ──────────────────────────────────────────────
         // Surfaces the ASP.NET Core authenticated principal (SignalR HubCallerContext.User
         // or HttpContext.User) to the MentorAgent core via the standard AuthenticationStateProvider,

@@ -44,6 +44,12 @@ internal sealed class GateCall
 
     /// <summary>Whether the governor changed, from the code's, whether the call is confirmed (story 1547).</summary>
     internal bool ConfirmationFromOutside { get; set; }
+
+    /// <summary>
+    /// Story 1788 — the untrusted source the conversation read content from, when the call asks for confirmation only
+    /// because of it (<c>MentorOptions.ConfirmWritesAfterUntrustedContent</c>); <see langword="null"/> otherwise.
+    /// </summary>
+    internal string? ExposedBy { get; set; }
     internal Guid? ConfirmationId { get; set; }
 
     /// <summary>Who confirmed and when, once the user has: what the action reads as its confirmation (story 177).</summary>

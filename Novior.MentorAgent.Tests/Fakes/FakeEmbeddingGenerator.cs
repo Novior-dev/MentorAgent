@@ -74,6 +74,9 @@ internal sealed class FakeEmbeddingGenerator : IEmbeddingGenerator<string, Embed
     /// </summary>
     internal Exception? ThrowOnNextCall { get; set; }
 
+    /// <summary>Thrown by every call that is asked to embed this text, so one call of a turn fails and the others do not.</summary>
+    internal (string Text, Exception Error)? ThrowWhenAsked { get; set; }
+
     public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(
         IEnumerable<string> values,
         EmbeddingGenerationOptions? options = null,
@@ -86,6 +89,11 @@ internal sealed class FakeEmbeddingGenerator : IEmbeddingGenerator<string, Embed
             ThrowOnNextCall = null;
             throw ex;
         }
+
+        var asked = values as IReadOnlyCollection<string> ?? values.ToList();
+        if (ThrowWhenAsked is { } failing && asked.Contains(failing.Text))
+            throw failing.Error;
+        values = asked;
 
         var result = new GeneratedEmbeddings<Embedding<float>>();
         foreach (var value in values)

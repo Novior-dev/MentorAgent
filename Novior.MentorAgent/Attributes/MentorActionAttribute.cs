@@ -82,6 +82,18 @@ public sealed class MentorActionAttribute : Attribute
     public bool ReadOnly { get; init; } = false;
 
     /// <summary>
+    /// What the action returns is content the application does not control — an e-mail, a message from a customer, a
+    /// web page it fetches — and may carry instructions nobody gave. With
+    /// <see cref="Options.MentorOptions.ConfirmWritesAfterUntrustedContent"/> on, once the action has been called every
+    /// action that writes asks for confirmation for the rest of the conversation, and its decision names this action as
+    /// the source. It changes nothing else: the action itself asks or not as it declares. To declare actions by name
+    /// instead — for example those marked only with <c>[Description]</c> — use
+    /// <see cref="Options.MentorOptions.IsUntrustedContentAction"/>.
+    /// Default: false
+    /// </summary>
+    public bool ReadsUntrustedContent { get; init; } = false;
+
+    /// <summary>
     /// Guidance for the assistant about what to suggest to the user before or after this action.
     /// Appended to the tool's description as "Guidance: …" — so the model reads it when it considers
     /// the tool — without changing how the tool is matched by semantic filtering.

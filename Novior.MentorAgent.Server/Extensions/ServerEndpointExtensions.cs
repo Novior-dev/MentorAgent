@@ -111,6 +111,11 @@ public static class ServerEndpointExtensions
             Guid actionId, bool approved, IMentorStateService stateService, MentorApprovalStore store,
             MentorApprovalOwners owners, MentorHubScopes scopes, HttpContext http) =>
         {
+            // Story 1326 — a confirmation raised in an AG-UI run is answered by the resume of its own thread, which checks
+            // its owner there (P6c). Here it is not answered at all: the turn waits on, for that resume.
+            if (owners.IsAgUi(actionId))
+                return Results.NotFound();
+
             // No recorded owner means no hub connection raised it — an SSE client, or an in-process
             // Blazor Server host. There is nothing to compare, and failing closed would break HITL
             // for both.
@@ -418,7 +423,7 @@ public static class ServerEndpointExtensions
     /// <summary>
     /// Answers a confirmation and reports whether a turn was still waiting for it (BUG-128, BUG-129).
     /// </summary>
-    private static async Task<bool> AnswerAsync(
+    internal static async Task<bool> AnswerAsync(
         IMentorStateService stateService, MentorApprovalStore store, Guid actionId, bool approved, ClaimsPrincipal? by)
     {
         if (stateService is MentorStateService local)

@@ -4,8 +4,8 @@ publiccodeYmlVersion: "0.7"
 name: Novior.MentorAgent
 url: "https://github.com/Novior-dev/MentorAgent"
 landingURL: "https://mentoragent.net/"
-softwareVersion: "1.7.0"
-releaseDate: "2026-12-14"
+softwareVersion: "1.8.0"
+releaseDate: "2026-12-18"
 
 platforms:
   - web
