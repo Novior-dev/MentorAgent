@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using AGUI.Abstractions;
 using Microsoft.AspNetCore.Http;
 using Novior.MentorAgent.Core;
+using Novior.MentorAgent.Middleware;
 using Novior.MentorAgent.Server.Hubs;
 
 namespace Novior.MentorAgent.Server.Endpoints;
@@ -30,6 +31,11 @@ namespace Novior.MentorAgent.Server.Endpoints;
 /// (<c>mentor.navigation</c>), and the machine-readable mark of AI-generated text, once per message, right after its
 /// <c>TEXT_MESSAGE_START</c> (<c>mentor.aiGenerated</c>). Each goes where the core raises it, inside a message too: the
 /// protocol does not close a message for a <c>CUSTOM</c>, and a client that does not read them gets the same text.
+/// </para>
+///
+/// <para>
+/// Story 1790, slice 2 — a front end's action runs in the client as a confirmation is answered there: the run that calls
+/// it ends, and the turn waits in the thread for the run that carries its result (<see cref="CallAsync"/>).
 /// </para>
 /// </summary>
 internal sealed class MentorAgUiTurn
@@ -66,7 +72,7 @@ internal sealed class MentorAgUiTurn
     private readonly TimeProvider _time;
     private readonly TimeSpan _resumeWindow;
     private readonly ILogger _logger;
-    private readonly Action<Guid> _raised;
+    private readonly Action<Guid, bool> _raised;
     private readonly Action _ended;
 
     // Under _sync: the run that carries the turn now, the message in progress, the first error, the confirmation that
@@ -76,6 +82,11 @@ internal sealed class MentorAgUiTurn
     private (string Message, string? Code)? _failure;
     private Guid? _pending;
     private bool _expired;
+
+    // Story 1790, slice 2, under _sync: the front end's call that waits for its result — _pending is its id — and the
+    // one a run took over, which that run answers.
+    private TaskCompletionSource<bool>? _call;
+    private TaskCompletionSource<bool>? _answer;
     private bool _over;
     private ITimer? _resumeTimer;
     private CancellationTokenRegistration _request;
@@ -84,10 +95,13 @@ internal sealed class MentorAgUiTurn
     /// <param name="resumeWindow">How long a confirmation waits for the resume that answers it.</param>
     /// <param name="time">The clock of the resume window.</param>
     /// <param name="logger">The endpoint's logger.</param>
-    /// <param name="raised">Told the id of a confirmation the turn raised, before its interrupt is sent.</param>
+    /// <param name="raised">
+    /// Told the id of a confirmation the turn raised, before its interrupt is sent, or of a front end's call it made
+    /// (<see langword="true"/>), before its events are sent.
+    /// </param>
     /// <param name="ended">Told the turn is over, after its last event.</param>
     internal MentorAgUiTurn(
-        IServiceProvider services, TimeSpan resumeWindow, TimeProvider time, ILogger logger, Action<Guid> raised, Action ended)
+        IServiceProvider services, TimeSpan resumeWindow, TimeProvider time, ILogger logger, Action<Guid, bool> raised, Action ended)
     {
         _state = services.GetRequiredService<IMentorStateService>();
         _turnContext = services.GetRequiredService<MentorTurnContext>();
@@ -129,17 +143,21 @@ internal sealed class MentorAgUiTurn
     /// <summary>
     /// Takes the turn for the resume <paramref name="run"/>, which answers <paramref name="actionId"/>: <c>RUN_STARTED</c>
     /// of the new run, before the answer lets the turn go on. <see langword="false"/> when that confirmation no longer
-    /// waits — answered, past its resume window, or its turn stopped.
+    /// waits — answered, past its resume window, or its turn stopped. With <paramref name="call"/>, the same for the run
+    /// that carries the result of the front end's call <paramref name="actionId"/>, which <see cref="Answer"/> then gives.
     /// </summary>
-    internal bool TryTakeOver(Guid actionId, (string ThreadId, string RunId) run)
+    internal bool TryTakeOver(Guid actionId, (string ThreadId, string RunId) run, bool call = false)
     {
         lock (_sync)
         {
-            if (_over || _expired || _cts.IsCancellationRequested || _pending != actionId) return false;
+            if (_over || _expired || _cts.IsCancellationRequested || _pending != actionId || (_call is not null) != call)
+                return false;
 
             _resumeTimer?.Dispose();
             _resumeTimer = null;
             _pending = null;
+            _answer = _call;
+            _call = null;
             _run = run;
 
             // What the turn wrote with no run to carry it — after the gate's own timeout answered for nobody — belongs to
@@ -148,6 +166,76 @@ internal sealed class MentorAgUiTurn
             Emit(RunStarted(run));
             return true;
         }
+    }
+
+    /// <summary>
+    /// Story 1790, slice 2 — the result of the front end's call that a run took over (<see cref="TryTakeOver"/>): the
+    /// action ran in the client, or failed there.
+    /// </summary>
+    internal void Answer(bool ran)
+    {
+        TaskCompletionSource<bool>? answer;
+        lock (_sync)
+        {
+            answer = _answer;
+            _answer = null;
+        }
+        answer?.TrySetResult(ran);
+    }
+
+    /// <summary>
+    /// Story 1790, slice 2 — runs the front end's action <paramref name="tool"/> in the client. The run gets
+    /// <c>TOOL_CALL_START</c>, <c>TOOL_CALL_ARGS</c> and <c>TOOL_CALL_END</c>, with an id of the server's, random, and ends
+    /// (<c>RUN_FINISHED</c>); the turn waits in its thread, as for a confirmation, for the run that carries the tool's
+    /// message with that id. The action ran when that message has no <c>error</c>, and failed when it has one
+    /// (<see cref="MentorUIActionClientException"/>): its content is never read. Past the resume window the action failed
+    /// (<see cref="TimeoutException"/>) and the turn goes on; Stop ends the wait (<see cref="OperationCanceledException"/>).
+    /// </summary>
+    internal async Task CallAsync(MentorAgUiFrontEnd.Tool tool, object? parameter)
+    {
+        // Before any event: arguments the front end cannot read fail the action here, and the model reads why.
+        var arguments = MentorAgUiFrontEnd.ArgumentsOf(tool, parameter);
+        var id = Guid.NewGuid();
+        var call = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_sync)
+        {
+            _cts.Token.ThrowIfCancellationRequested();
+            if (_over) throw new InvalidOperationException("The turn is over.");
+
+            EndMessage();
+            _pending = id;
+            _expired = false;
+            _call = call;
+
+            // Before the events leave: from then on the client knows the id, and the thread finds it for the result.
+            _raised(id, true);
+
+            // No request carries the turn while it waits: the run's client closes, the turn goes on waiting.
+            _request.Unregister();
+            _request = default;
+            _resumeTimer?.Dispose();
+            _resumeTimer = _time.CreateTimer(s => Expire((Guid)s!), id, _resumeWindow, Timeout.InfiniteTimeSpan);
+
+            var callId = id.ToString();
+            Emit(new ToolCallStartEvent { ToolCallId = callId, ToolCallName = tool.Name });
+            Emit(new ToolCallArgsEvent { ToolCallId = callId, Delta = arguments });
+            Emit(new ToolCallEndEvent { ToolCallId = callId });
+
+            // A run that stops on a front end's call completed: the protocol names the call left for the client.
+            Emit(new RunFinishedEvent
+            {
+                ThreadId = _run.ThreadId,
+                RunId = _run.RunId,
+                Outcome = new RunFinishedSuccessOutcome { PendingToolCallIds = [callId] },
+            });
+        }
+
+        _logger.LogInformation(
+            "[MentorAgent:AG-UI] run.tool-call: the front end's action '{Tool}' runs in the client; the run ends and the turn waits for its result.",
+            tool.Name);
+
+        if (!await call.Task.WaitAsync(_cts.Token).ConfigureAwait(false))
+            throw new MentorUIActionClientException(MentorAgUiFrontEnd.ClientError);
     }
 
     /// <summary>The request of <paramref name="requestAborted"/> carries the turn: its client going away stops it.</summary>
@@ -251,8 +339,9 @@ internal sealed class MentorAgUiTurn
                 : new RunFinishedEvent { ThreadId = _run.ThreadId, RunId = _run.RunId, Outcome = new RunFinishedSuccessOutcome() };
 
             _over = true;
-            pending = _pending;
+            pending = _call is null ? _pending : null;   // a confirmation's: /mentor/approve knows it
             _pending = null;
+            _call = null;
             _resumeTimer?.Dispose();
             _resumeTimer = null;
             _request.Unregister();
@@ -346,7 +435,7 @@ internal sealed class MentorAgUiTurn
             // Before the interrupt leaves: from then on the client knows the id. /mentor/approve does not answer it (P6c),
             // and the thread finds it for the resume.
             _owners.MarkAgUi(request.ActionId);
-            _raised(request.ActionId);
+            _raised(request.ActionId, false);
 
             // No request carries the turn while it waits: the run's client may close, the turn goes on waiting.
             _request.Unregister();
@@ -384,10 +473,24 @@ internal sealed class MentorAgUiTurn
 
     private void Expire(Guid actionId)
     {
+        TaskCompletionSource<bool>? call;
         lock (_sync)
         {
             if (_over || _pending != actionId) return;
             _expired = true;   // a resume from now on finds nothing to answer
+            call = _call;
+            _call = null;
+            if (call is not null) _pending = null;
+        }
+
+        // Story 1790, slice 2 — a front end's call: the action failed, and the turn goes on without it.
+        if (call is not null)
+        {
+            _logger.LogInformation(
+                "[MentorAgent:AG-UI] run.tool-call-expired: no result of the front end's action within the resume window ({Window}); the action failed and the turn goes on.",
+                _resumeWindow);
+            call.TrySetException(new TimeoutException($"The page did not answer the action within {_resumeWindow}."));
+            return;
         }
 
         _logger.LogInformation(

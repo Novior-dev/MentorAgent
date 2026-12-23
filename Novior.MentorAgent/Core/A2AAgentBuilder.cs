@@ -79,7 +79,8 @@ internal sealed class A2AAgentBuilder : IDisposable
                 // Each agent gets its own HttpClient so that auth headers
                 // from one agent do not leak into another agent's requests.
                 // The client is stored in _httpClients and disposed with this service.
-                var httpClient = new HttpClient();
+                // BUG-313: it follows no redirect and keeps no cookies, so the headers reach only the configured address.
+                var httpClient = A2ARemoteEndpointPolicy.CreateHttpClient();
                 _httpClients.Add(httpClient);
 
                 // Inject custom auth / service headers for this specific agent
@@ -94,10 +95,14 @@ internal sealed class A2AAgentBuilder : IDisposable
 
                 // Fetched once per process rather than once per visitor. The key carries the headers
                 // as well as the URL: a per-tenant token must never be served another tenant's card.
+                // It carries the allowed hosts too: the cached card keeps only the interfaces they allow (BUG-313).
                 var cacheKey = $"{remote.Name}|{remote.AgentCardUrl}|" +
                                string.Join(",", (remote.Headers ?? new Dictionary<string, string>())
                                    .OrderBy(h => h.Key, StringComparer.Ordinal)
-                                   .Select(h => $"{h.Key}={h.Value}"));
+                                   .Select(h => $"{h.Key}={h.Value}")) +
+                               (remote.AllowedHosts is { Length: > 0 } hosts
+                                   ? "|" + string.Join(",", hosts.Order(StringComparer.OrdinalIgnoreCase))
+                                   : "");
 
                 async Task<A2A.AgentCard> FetchAsync(CancellationToken token)
                 {
@@ -110,6 +115,14 @@ internal sealed class A2AAgentBuilder : IDisposable
                             if (!string.IsNullOrWhiteSpace(iface.Url)
                                 && !Uri.IsWellFormedUriString(iface.Url, UriKind.Absolute))
                                 iface.Url = new Uri(baseUri, iface.Url).AbsoluteUri;
+
+                    // BUG-313 — the agent's headers go where the application pointed, not where the card says: an
+                    // interface on another host, or plain http away from loopback, is left out before the card is cached.
+                    fetched.SupportedInterfaces = [.. KeepAllowedInterfaces(remote, baseUri, fetched.SupportedInterfaces)];
+                    if (fetched.SupportedInterfaces.Count == 0)
+                        throw new InvalidOperationException(
+                            $"The card of remote agent '{remote.Name}' announces no interface on the host of AgentCardUrl " +
+                            "or on a host in AllowedHosts.");
 
                     return fetched;
                 }
@@ -171,6 +184,38 @@ internal sealed class A2AAgentBuilder : IDisposable
         }
 
         return agents;
+    }
+
+    /// <summary>
+    /// BUG-313 — the interfaces of a remote card that may receive the agent's requests; each one left out is said once,
+    /// with the agent and the host, never the headers.
+    /// </summary>
+    private IEnumerable<AgentInterface> KeepAllowedInterfaces(
+        Models.MentorRemoteAgent remote, Uri cardUrl, IEnumerable<AgentInterface>? interfaces)
+    {
+        foreach (var iface in interfaces ?? [])
+        {
+            if (!Uri.TryCreate(iface.Url, UriKind.Absolute, out var announced))
+            {
+                _logger.LogWarning(
+                    "[MentorAgent:A2A] Remote agent '{Name}': its card announces an interface without an address; it is not used.",
+                    remote.Name);
+                continue;
+            }
+
+            var refusal = A2ARemoteEndpointPolicy.Refusal(cardUrl, announced, remote.AllowedHosts);
+            if (refusal is null)
+            {
+                yield return iface;
+                continue;
+            }
+
+            _logger.LogWarning(
+                "[MentorAgent:A2A] Remote agent '{Name}': its card announces an interface on {Host}, which is {Reason}. " +
+                "It is not used, so the agent's headers do not go there. If the host is the agent's, add it to AllowedHosts " +
+                "(https, or http on loopback).",
+                remote.Name, announced.GetLeftPart(UriPartial.Authority), refusal);
+        }
     }
 
     public void Dispose()

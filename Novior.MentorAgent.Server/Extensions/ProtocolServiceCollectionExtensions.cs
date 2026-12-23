@@ -141,8 +141,9 @@ public static class ProtocolServiceCollectionExtensions
         services.AddA2AAgent<MentorAgentA2AHandler>(agentCard);
 
         // On tasks/cancel the SDK cancels the task's turn before it tells the handler, so the call in progress read
-        // session-ended: MentorAgent's request handler stops the turn as Stop first (BUG-199). MapMentorAgentA2A warns
-        // when a version of the SDK registers its handler so that it cannot be wrapped.
+        // session-ended: MentorAgent's request handler stops the turn as Stop first (BUG-199). The same handler keeps
+        // each caller to its own tasks, which the SDK does not (BUG-322). MapMentorAgentA2A warns when a version of the
+        // SDK registers its handler so that it cannot be wrapped.
         WrapA2ARequestHandler(services);
 
         // The caller of each task, from the request (BUG-131): a Blazor Server host serves A2A without
@@ -167,7 +168,7 @@ public static class ProtocolServiceCollectionExtensions
                         ?? sdk.ImplementationFactory?.Invoke(sp)
                         ?? ActivatorUtilities.CreateInstance(sp, sdk.ImplementationType!));
             return sp.GetService<A2A.IAgentHandler>() is MentorAgentA2AHandler agent
-                ? new MentorA2ARequestHandler(inner, agent)
+                ? new MentorA2ARequestHandler(inner, agent, sp.GetRequiredService<A2A.ITaskStore>(), sp.GetService<IMentorHttpUser>())
                 : inner;
         });
     }

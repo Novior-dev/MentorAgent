@@ -37,6 +37,9 @@ internal sealed class ForcedReadChatClient : DelegatingChatClient
     /// <summary>749 — whether the first call may be required with this pipeline's provider.</summary>
     private readonly RequiredToolChoice _requiredChoice;
 
+    /// <summary>BUG-306 — the sentence that names the tools the follow-ups declare, as in <see cref="ToolFilterChatClient"/>.</summary>
+    private readonly Func<IEnumerable<AITool>, string?>? _toolsAfterRead;
+
     /// <summary>Set by <see cref="BeginUserTurn"/>; consumed by the next request.</summary>
     private bool _userTurnStarting;
 
@@ -54,8 +57,10 @@ internal sealed class ForcedReadChatClient : DelegatingChatClient
         Func<string, Core.RequestShape, CancellationToken, Task<Core.RequestKind?>> classify,
         IReadOnlySet<string> waysOut,
         ILogger logger,
-        Func<bool>? requiredChoiceRefused = null) : base(innerClient)
+        Func<bool>? requiredChoiceRefused = null,
+        Func<IEnumerable<AITool>, string?>? toolsAfterRead = null) : base(innerClient)
     {
+        _toolsAfterRead = toolsAfterRead;
         _isForcibleRead = isForcibleRead;
         _classify = classify;
         _waysOut = waysOut;
@@ -134,6 +139,7 @@ internal sealed class ForcedReadChatClient : DelegatingChatClient
         _logger.LogDebug(
             "[MentorAgent] Forced read: the message asks for a record value — the first call must read ({Names}).",
             string.Join(", ", forced.Select(t => t.Name)));
-        return ToolFilterChatClient.Forced(options, forced, null, _requiredChoice.Allowed());
+        return ToolFilterChatClient.Forced(options, forced,
+            _toolsAfterRead?.Invoke(tools.Where(t => !forced.Contains(t))), _requiredChoice.Allowed());
     }
 }

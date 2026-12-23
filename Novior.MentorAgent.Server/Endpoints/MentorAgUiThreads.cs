@@ -67,6 +67,12 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
         /// <summary>A confirmation of the thread waits for its answer: only the resume that answers it may run (409).</summary>
         AwaitingAnswer,
 
+        /// <summary>
+        /// Story 1790, slice 2 — a front end's action of the thread waits for its result: only the run that carries it may
+        /// run (409).
+        /// </summary>
+        AwaitingResult,
+
         /// <summary>No confirmation with that id waits in that thread (404).</summary>
         NotFound,
 
@@ -118,7 +124,7 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
                     var key = (caller, threadId);
                     if (_threads.TryGetValue(key, out entry))
                     {
-                        if (entry.AwaitingAnswer is not null) return Refusal.AwaitingAnswer;
+                        if (entry.AwaitingAnswer is not null) return entry.AwaitingCall ? Refusal.AwaitingResult : Refusal.AwaitingAnswer;
                         if (entry.Busy || entry.Turn is not null) return Refusal.Busy;
                     }
                     else
@@ -152,14 +158,17 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
     /// <summary>
     /// Takes the turn that waits for the answer to <paramref name="interruptId"/> in <paramref name="threadId"/>, for the
     /// resume of <paramref name="caller"/>. A refused resume leaves the confirmation waiting: its owner can still answer.
+    /// With <paramref name="call"/>, the same for the run that carries the result of the front end's call
+    /// <paramref name="interruptId"/> (story 1790, slice 2): a result never answers a confirmation, nor a resume a call.
     /// </summary>
-    internal Refusal TryResume(string? caller, string threadId, Guid interruptId, out Lease? lease)
+    internal Refusal TryResume(string? caller, string threadId, Guid interruptId, out Lease? lease, bool call = false)
     {
         lease = null;
         lock (_lock)
         {
             if (_disposed) return Refusal.Closed;
-            if (!_byInterrupt.TryGetValue(interruptId, out var entry) || entry.ThreadId != threadId || entry.Turn is null)
+            if (!_byInterrupt.TryGetValue(interruptId, out var entry) || entry.ThreadId != threadId || entry.Turn is null
+                || entry.AwaitingCall != call)
                 return Refusal.NotFound;
 
             // The confirmation is its owner's (BUG-058), as on /mentor/approve: a signed-in owner's is answered by the same
@@ -174,6 +183,7 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
             // One answer per confirmation: the next resume with the same id finds nothing.
             _byInterrupt.Remove(interruptId);
             entry.AwaitingAnswer = null;
+            entry.AwaitingCall = false;
             entry.LastUsed = _time.GetUtcNow();
             lease = Hold(entry);
             return Refusal.None;
@@ -208,13 +218,17 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
         return close ? new ValueTask(CloseAsync(entry.Scope)) : ValueTask.CompletedTask;
     }
 
-    /// <summary>The turn of <paramref name="entry"/> waits for the answer to <paramref name="interruptId"/>.</summary>
-    private void Raised(Entry entry, Guid interruptId)
+    /// <summary>
+    /// The turn of <paramref name="entry"/> waits for the answer to <paramref name="interruptId"/>: a confirmation's, or
+    /// the result of a front end's <paramref name="call"/>.
+    /// </summary>
+    private void Raised(Entry entry, Guid interruptId, bool call)
     {
         lock (_lock)
         {
             if (entry.AwaitingAnswer is { } before) _byInterrupt.Remove(before);
             entry.AwaitingAnswer = interruptId;
+            entry.AwaitingCall = call;
             _byInterrupt[interruptId] = entry;
 
             // The run that carried the turn ends with the interrupt: the resume may take the entry as soon as it comes.
@@ -232,6 +246,7 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
         {
             if (entry.AwaitingAnswer is { } id) _byInterrupt.Remove(id);
             entry.AwaitingAnswer = null;
+            entry.AwaitingCall = false;
             entry.Turn = null;
             entry.LastUsed = _time.GetUtcNow();
             close = !_disposed && entry.Caller is null && entry.IsIdle && _anonymous.Remove(entry);
@@ -323,6 +338,16 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
 
         /// <summary>The confirmation the turn waits for, while no request carries it.</summary>
         public Guid? AwaitingAnswer { get; set; }
+
+        /// <summary>Whether <see cref="AwaitingAnswer"/> is the id of a front end's call, which a result answers.</summary>
+        public bool AwaitingCall { get; set; }
+
+        /// <summary>
+        /// Story 1790 — the rules of the front end's context left out the last time the log said so
+        /// (<see cref="MentorAgUiContext.Show"/>): a client sends its context at every run.
+        /// </summary>
+        public string? ContextLeftOut { get; set; }
+
         public DateTimeOffset LastUsed { get; set; }
 
         /// <summary>Nothing inside: the thread may close.</summary>
@@ -356,7 +381,7 @@ internal sealed class MentorAgUiThreads : IAsyncDisposable
         {
             var entry = Entry;
             var turn = new MentorAgUiTurn(Services, resumeWindow, _owner._time, logger,
-                id => _owner.Raised(entry, id), () => _owner.Ended(entry));
+                (id, call) => _owner.Raised(entry, id, call), () => _owner.Ended(entry));
             lock (_owner._lock) entry.Turn = turn;
             return turn;
         }

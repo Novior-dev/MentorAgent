@@ -72,8 +72,9 @@ public sealed class ActionDecisionSurfaceTests
     [Fact]
     public async Task The_decision_names_who_confirmed_over_http_and_when()
     {
-        // ada's turn on /mentor/chat, confirmed by bob: no hub connection raised it, so nothing ties the answer to
-        // the turn's owner, and the decision has to say who actually gave it.
+        // A turn on /mentor/chat of a caller not signed in, confirmed by bob: its owner has nothing to compare, so the
+        // answer of another is taken, and the decision has to say who actually gave it. A signed-in owner's turn is
+        // answered by its owner alone since BUG-314 (SseApprovalOwnershipTests): up to 1.8.0 this test was ada's turn.
         var observer = new RecordingActionObserver();
         var clock = new TestClock(new DateTimeOffset(2026, 10, 21, 9, 30, 0, TimeSpan.Zero));
         await using var app = await ServerAppFactory.CreateAsync(
@@ -86,8 +87,9 @@ public sealed class ActionDecisionSurfaceTests
         app.Chat.CallTool("issue_refund", new { orderId = 7 }).Say("Refund issued.");
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        using var response = await app.Client.GetAsync(
-            "/mentor/chat?message=" + Uri.EscapeDataString("refund order 7"), HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        using var chat = new HttpRequestMessage(HttpMethod.Get, "/mentor/chat?message=" + Uri.EscapeDataString("refund order 7"));
+        chat.Headers.Add(ServerAppFactory.AsUserHeader, "-");   // not signed in
+        using var response = await app.Client.SendAsync(chat, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         await using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
         var received = new StringBuilder();
         var buffer = new byte[4096];
@@ -118,7 +120,7 @@ public sealed class ActionDecisionSurfaceTests
         observer.Seen.Should().AllSatisfy(d =>
         {
             d.Surface.Should().Be(MentorActionSurface.Sse);
-            d.User!.Identity!.Name.Should().Be("ada");
+            (d.User?.Identity?.IsAuthenticated ?? false).Should().BeFalse("the turn's caller is not signed in");
         });
         var confirmed = observer.Seen.Single(d => d.Outcome == MentorActionOutcome.Confirmed);
         confirmed.ConfirmedBy!.Identity!.Name.Should().Be("bob", "the caller of /mentor/approve, not the turn's user");

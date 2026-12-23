@@ -1336,10 +1336,12 @@ internal sealed class MentorAgentUIMiddleware
     /// declared to return content it does not control (<c>[MentorAction(ReadsUntrustedContent = true)]</c>,
     /// <see cref="MentorOptions.IsUntrustedContentAction"/>), exposes the conversation to what it returns
     /// (<see cref="MentorOptions.ConfirmWritesAfterUntrustedContent"/>). The source is the server's name, or the action's.
+    /// BUG-306: the read is counted on the turn with the option off too, specialists' calls included, so that
+    /// <c>route_to_specialist</c> knows a delegation read such content; with the option off that is all it does.
     /// </summary>
     private void ExposeToSource(GateCall call)
     {
-        if (!_options.ConfirmWritesAfterUntrustedContent || call.PageAction || Turn is null) return;
+        if (call.PageAction || Turn is null) return;
         var source = ProvenanceOf(call.ToolName, call.AgentKind, pageAction: false) switch
         {
             (MentorActionProvenance.McpServer, { } server) => server,
@@ -1347,7 +1349,7 @@ internal sealed class MentorAgentUIMiddleware
                                                          && ReadsUntrustedContent(call) => call.ToolName,
             _ => null,
         };
-        UntrustedContentSources.Expose(_options, Turn, source, _logger);
+        UntrustedContentSources.Read(_options, Turn, source, _logger);
     }
 
     /// <summary>

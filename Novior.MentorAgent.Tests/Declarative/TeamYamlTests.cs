@@ -106,6 +106,7 @@ public sealed class TeamYamlTests : IDisposable
     [InlineData("name: x\nmembers:\n  - role: A\n    instructions: B\n    tool: [c]\n", "line 5, column 5: unknown key 'tool' in a member")]
     [InlineData("name: x\nname: y\n", "line 2, column 1:")]
     [InlineData("name: x\nmembers:\n  - role: [unclosed\n", "line ")]
+    [InlineData("name: x\ntriggerOn: [review\nmembers: y\n", "line 2, column ")]
     [InlineData("name: x\nmembers: Clerk\n", "line 2, column 10: members is a list")]
     [InlineData("name: x\nmaxIterations: four\n", "line 2, column 16: maxIterations is a whole number")]
     [InlineData("name: [a, b]\n", "line 1, column 7: name is a text")]

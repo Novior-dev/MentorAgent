@@ -32,8 +32,18 @@ internal sealed record ModelCallAttribution(MentorAgentKind? Kind, Func<string?>
 /// <param name="outsideSessions">
 /// For the calls that serve nobody — the warm-up: no session, no turn, no user, no tenant, whatever the scope holds.
 /// </param>
-internal sealed class ModelCallReporter(MentorAgentUIMiddleware gate, bool outsideSessions = false)
+internal sealed class ModelCallReporter(MentorAgentUIMiddleware? gate, bool outsideSessions = false)
 {
+    /// <summary>
+    /// For the calls of a service that lives outside every scope — structured output, the tour (BUG-315): no gate, only the
+    /// process's observers, and the calls serve no session.
+    /// </summary>
+    internal ModelCallReporter(MentorActionDecisions decisions) : this(null, outsideSessions: true) => _decisions = decisions;
+
+    private readonly MentorActionDecisions? _decisions;
+
+    private MentorActionDecisions? Decisions => _decisions ?? gate?.Decisions;
+
     /// <summary>What is known of a call when it starts.</summary>
     internal sealed record Start(string? SessionId, string? TurnId, MentorActionSurface Surface, ClaimsPrincipal? User, string? TenantId,
         string? AgentName);
@@ -41,10 +51,10 @@ internal sealed class ModelCallReporter(MentorAgentUIMiddleware gate, bool outsi
     /// <summary>The call's context, or <see langword="null"/> when no observer takes the calls.</summary>
     internal async ValueTask<Start?> BeginAsync(ModelCallAttribution who, CancellationToken cancellationToken)
     {
-        if (gate.Decisions is not { HasCallObservers: true }) return null;
+        if (Decisions is not { HasCallObservers: true }) return null;
         // Before anything is awaited: the flow is the call's own.
         var agentName = who.Name();
-        if (outsideSessions) return new(null, null, MentorActionSurface.InProcess, null, null, agentName);
+        if (outsideSessions || gate is null) return new(null, null, MentorActionSurface.InProcess, null, null, agentName);
         ClaimsPrincipal? user;
         try
         {
@@ -66,7 +76,7 @@ internal sealed class ModelCallReporter(MentorAgentUIMiddleware gate, bool outsi
     internal void Publish(Start start, ModelCallAttribution who, MentorModelCallOutcome outcome, string? modelId,
         long inputTokens, long outputTokens, long? cachedInputTokens, long? reasoningTokens, bool usageMeasured, TimeSpan duration)
     {
-        if (gate.Decisions is not { } decisions) return;
+        if (Decisions is not { } decisions) return;
         decisions.Publish(new MentorModelCall
         {
             Purpose           = who.Purpose,

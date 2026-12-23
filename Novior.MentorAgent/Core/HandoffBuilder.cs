@@ -94,19 +94,24 @@ internal sealed class HandoffBuilder
         {
             var tools = OneToolPerName.Keep(BuildToolsForAgent(descriptor), descriptor.Attribute.Name, BuildLog);
             var builtLanguage = _options.Language;
-            var instructions = _promptBuilder.BuildAgentInstructions(descriptor, builtLanguage);
+            // BUG-306 — closed with the rule that has a specialist say what it left, the host's own instructions too: it
+            // is the library's protocol with the coordinator, not a style of answer.
+            var instructions = MentorPromptBuilder.WithLeftRule(_promptBuilder.BuildAgentInstructions(descriptor, builtLanguage));
             // Story 536 — a turn in another language is sent the builder's instructions for it; instructions of the
             // host's own are not the builder's, so they get the language line only.
             Func<MentorLanguage, string>? variant = string.IsNullOrWhiteSpace(descriptor.Attribute.Instructions)
-                ? language => _promptBuilder.BuildAgentInstructions(descriptor, language)
+                ? language => MentorPromptBuilder.WithLeftRule(_promptBuilder.BuildAgentInstructions(descriptor, language))
                 : null;
 
             var agent = new ChatClientAgent(
                 // BUG-205: offered only the tools this turn's user may run, as the coordinator is. The language swap
                 // comes first, before the role filter, as on the coordinator.
+                // BUG-306: the rule that closes the instructions is moved back to their end, after the handoff
+                // workflow's own, inside the language swap and outside the filters, which add their notices before it.
                 Middleware.TurnLanguageChatClient.For(
-                    Middleware.AgentRoleFilterChatClient.For(clientFor(MentorAgentKind.Specialist, descriptor.Attribute.Name), tools, _gate,
-                        MentorAgentKind.Specialist, descriptor.Attribute.Name),
+                    new Middleware.LeftRuleLastChatClient(
+                        Middleware.AgentRoleFilterChatClient.For(clientFor(MentorAgentKind.Specialist, descriptor.Attribute.Name), tools, _gate,
+                            MentorAgentKind.Specialist, descriptor.Attribute.Name)),
                     _sp.GetService<MentorTurnLanguage>(), builtLanguage, instructions, variant, descriptor.Attribute.Name, _logger),
                 new ChatClientAgentOptions
                 {

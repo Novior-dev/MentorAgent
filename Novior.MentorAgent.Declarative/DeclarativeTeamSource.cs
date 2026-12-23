@@ -60,14 +60,15 @@ internal sealed class DeclarativeTeamSource : IMentorTeamSource
     /// <summary>One team from one YAML document; <see cref="TeamFileException"/> with the line and column of the fault.</summary>
     internal static MentorTeamDefinition Read(string yaml)
     {
-        var stream = new YamlStream();
+        YamlStream stream;
         try
         {
-            stream.Load(new StringReader(yaml));
+            stream = SafeYaml.Load(yaml);
         }
         catch (YamlException ex)
         {
-            // The parser's message names the fault; its mark says where. A duplicate key is one of them.
+            // The parser's message names the fault; its mark says where. A duplicate key is one of them, and a shape
+            // SafeYaml refuses (BUG-320).
             throw new TeamFileException(ex.Start, ex.Message);
         }
 

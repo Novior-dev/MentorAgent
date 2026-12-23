@@ -112,7 +112,8 @@ public static class ServiceCollectionExtensions
                     ? "MentorAgent" : snapshot.ObservabilitySourceName));
 
         // Wave 4 #12 — typed/structured generation.
-        services.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorStructured, MentorStructuredService>();
+        services.AddSingleton<Novior.MentorAgent.Abstractions.Interfaces.IMentorStructured>(sp => new MentorStructuredService(
+            sp.GetRequiredService<IOptions<MentorOptions>>(), sp.GetRequiredService<ILogger<MentorStructuredService>>(), sp));
         // Wave 4 #10 — prompt/regression evaluation harness.
         services.AddSingleton<Novior.MentorAgent.Evaluation.MentorEvaluator>();
         // #18 — onboarding tour. TryAdd: an IMentorTour registered before AddMentorAgent() is a
@@ -363,7 +364,16 @@ public static class ServiceCollectionExtensions
         });
 
         // ── Agent Skills ─────────────────────────────────────────────────────
-        services.AddScoped<MentorSkillsBuilder>();
+        // Story 1304 - a factory, so the environment is optional: a WPF or Windows Forms window builds a plain
+        // ServiceCollection, with no generic host and so no IHostEnvironment. The builder then resolves a relative
+        // SkillsFolder against the application directory, as it does for MAUI's missing content root (BUG-054).
+        services.AddScoped(sp => new MentorSkillsBuilder(
+            sp.GetRequiredService<IOptions<MentorOptions>>(),
+            sp.GetService<Microsoft.Extensions.Hosting.IHostEnvironment>(),
+            sp.GetRequiredService<ILogger<MentorSkillsBuilder>>(),
+            sp.GetRequiredService<ILoggerFactory>(),
+            sp.GetService<CoordinatorAnnouncement>(),
+            sp.GetService<MentorSharedSkillSource>()));
         services.AddSingleton<MentorSharedSkillSource>();   // SkillsRefreshInterval's cache, one per process
 
         // ── MCP Client (consume external MCP servers) ─────────────────────────

@@ -28,7 +28,7 @@ namespace Novior.MentorAgent.Tests.Filtering;
 public sealed class RoleFilterTests
 {
     /// <summary>The notice of a turn that left an action out, and its sentence for a user who is not signed in.</summary>
-    private const string Notice = "Some other actions of this application are NOT available to this user on this turn";
+    private const string Notice = "Some other actions of this application are not available to this user on this turn";
     private const string SignIn = "add that signing in may make it available";
 
     /// <summary>The notice's first sentence: a tool the model was given is available (the 311 live check).</summary>

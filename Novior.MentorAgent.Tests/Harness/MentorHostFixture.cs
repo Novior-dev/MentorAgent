@@ -175,13 +175,23 @@ internal sealed class MentorHostFixture : IAsyncDisposable
     /// <paramref name="configureServices"/> runs before it, which is the documented position for a
     /// memory store or RAG source but is too early to override anything the library registers.
     /// </param>
+    /// <param name="withHostEnvironment">
+    /// Story 1304 - false leaves out <see cref="IHostEnvironment"/>, as a WPF or Windows Forms window does: its
+    /// template builds a plain ServiceCollection, with no generic host behind it.
+    /// </param>
+    /// <param name="withAuthenticationState">
+    /// False leaves out the <see cref="AuthenticationStateProvider"/>, which those templates do not register either.
+    /// <see cref="Auth"/> is still there, but nothing reads it.
+    /// </param>
     internal static MentorHostFixture Create(
         Action<MentorOptions>? configure = null,
         Action<IServiceCollection>? configureServices = null,
         bool withEmbeddings = false,
         bool withChatClient = true,
         bool withRecorder = false,
-        Action<IServiceCollection>? afterMentorAgent = null)
+        Action<IServiceCollection>? afterMentorAgent = null,
+        bool withHostEnvironment = true,
+        bool withAuthenticationState = true)
     {
         var services = new ServiceCollection();
 
@@ -195,17 +205,21 @@ internal sealed class MentorHostFixture : IAsyncDisposable
         var nav = new TestNavigationManager();
         var auth = new TestAuthStateProvider();
         services.AddSingleton<NavigationManager>(nav);
-        services.AddSingleton<AuthenticationStateProvider>(auth);
+        if (withAuthenticationState)
+            services.AddSingleton<AuthenticationStateProvider>(auth);
 
         // MentorSkillsBuilder resolves SkillsFolder against the content root, so the environment
         // has to be present. Pointing it at the test output directory keeps file-based skill
         // discovery working against fixture files rather than someone's repository layout.
-        services.AddSingleton<IHostEnvironment>(new TestHostEnvironment
+        if (withHostEnvironment)
         {
-            ApplicationName = "Novior.MentorAgent.Tests",
-            EnvironmentName = Environments.Development,
-            ContentRootPath = AppContext.BaseDirectory,
-        });
+            services.AddSingleton<IHostEnvironment>(new TestHostEnvironment
+            {
+                ApplicationName = "Novior.MentorAgent.Tests",
+                EnvironmentName = Environments.Development,
+                ContentRootPath = AppContext.BaseDirectory,
+            });
+        }
 
         // The application's own services, exactly as a host would register them.
         services.AddScoped<TestOrderService>();

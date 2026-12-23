@@ -46,7 +46,7 @@ public sealed class GridBrowserTests
     [Trait("Rule", "grid.sort")]
     public async Task The_model_sorts_filters_and_opens_a_row_of_a_table_written_by_hand()
     {
-        await using var site = await RecipeBrowserTests.OpenAsync(null, "grids");
+        await using var site = await RecipeBrowserTests.OpenAsync(null, "grids", still: RecipeBrowserTests.LongStill);
         site.Chat.CallTool("sort_tickets", new { parameter = new { column = "title", descending = true } })
             .CallTool("filter_tickets", new { parameter = "printer" })
             .CallTool("open_tickets_row", new { parameter = new { key = 5 } })

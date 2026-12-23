@@ -150,7 +150,7 @@ public sealed class PromptLanguageTests
         nameof(MentorPromptTexts.ConfirmationPreface), nameof(MentorPromptTexts.DeclinedConfirmation),
         nameof(MentorPromptTexts.CoordinatorGrounding), nameof(MentorPromptTexts.PlainTerms),
         nameof(MentorPromptTexts.OutOfScope), nameof(MentorPromptTexts.ProactiveNoNextSteps), nameof(MentorPromptTexts.Grounding),
-        nameof(MentorPromptTexts.ActionsNotAvailable), nameof(MentorPromptTexts.SignInMayHelp),
+        nameof(MentorPromptTexts.ActionsNotAvailable), nameof(MentorPromptTexts.ToolsAfterRead), nameof(MentorPromptTexts.SignInMayHelp),
         nameof(MentorPromptTexts.NotAvailableFollowUp), nameof(MentorPromptTexts.AnnouncedActionNotRun),
         nameof(MentorPromptTexts.AnnouncedActionCall), nameof(MentorPromptTexts.AnnouncedActionNotDone),
         nameof(MentorPromptTexts.AnnouncedActionNotDoneCall), nameof(MentorPromptTexts.RagNothingFound),

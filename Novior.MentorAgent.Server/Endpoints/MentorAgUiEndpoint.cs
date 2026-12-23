@@ -20,6 +20,7 @@ namespace Novior.MentorAgent.Server.Endpoints;
 /// data: {"type":"TEXT_MESSAGE_END","messageId":"…"}
 /// data: {"type":"RUN_FINISHED","threadId":"…","runId":"…","outcome":{"type":"success"}}
 /// data: {"type":"RUN_FINISHED",…,"outcome":{"type":"interrupt","interrupts":[{"id":"…","reason":"confirmation",…}]}}
+/// data: {"type":"TOOL_CALL_START","toolCallId":"…","toolCallName":"…"}   (a front end's action, story 1790)
 /// data: {"type":"RUN_ERROR","message":"…","code":"assistant.off"}     (instead of RUN_FINISHED)
 /// </code>
 ///
@@ -28,7 +29,21 @@ namespace Novior.MentorAgent.Server.Endpoints;
 /// the client sends reaches the model: its <c>system</c> and <c>developer</c> messages would become instructions, its
 /// <c>assistant</c> and <c>tool</c> messages a history the server never wrote. The conversation is the thread's, on the
 /// server (<see cref="MentorAgUiThreads"/>). <c>tools</c>, <c>context</c>, <c>state</c> and <c>forwardedProps</c> are
-/// not read.
+/// not read — but for <c>tools</c> and <c>forwardedProps.pageName</c> when the application turns
+/// <see cref="MentorAgUiOptions.FrontEndActions"/> on: then the tools a front end declares are the UI actions of a page,
+/// within limits, which the policies offer or not (story 1790, <see cref="MentorAgUiFrontEnd"/>); and for <c>context</c>
+/// when it turns <see cref="MentorAgUiOptions.FrontEndContext"/> on: then the data a front end declares reaches the model
+/// as content in the user's last message, within limits, for that run only (<see cref="MentorAgUiContext"/>).
+/// </para>
+///
+/// <para>
+/// <b>A front end's action runs in the client, and its result is a new run</b> (story 1790, slice 2). When the gate lets
+/// one through, the run gets its <c>TOOL_CALL_START</c>, <c>TOOL_CALL_ARGS</c> and <c>TOOL_CALL_END</c>, with an id of
+/// the server's, and ends; the turn waits in its thread. The run that carries the result is one whose last message is
+/// the tool's, <c>{"role":"tool","toolCallId":"…","content":"…"}</c>, with an <c>error</c> when the action failed: only
+/// that id and whether there is an error are read, never the content. A result is answered as a resume is, by the caller
+/// the call was made for, within <see cref="MentorAgUiOptions.ResumeWindow"/>; one that answers no call is refused with
+/// 404, and a tool's message never makes anything run.
 /// </para>
 ///
 /// <para>
@@ -72,7 +87,7 @@ public static class MentorAgUiEndpoint
         RunRequest run;
         try
         {
-            run = await ReadAsync(ctx);
+            run = await ReadAsync(ctx, options);
         }
         catch (JsonException)
         {
@@ -91,9 +106,9 @@ public static class MentorAgUiEndpoint
         var caller = ctx.User?.Identity?.IsAuthenticated == true ? PrincipalKey.Of(ctx.User) : null;
         var threads = ctx.RequestServices.GetRequiredService<MentorAgUiThreads>();
 
-        if (run.Resume is { } resume)
+        if (run.Resume is not null || run.Result is not null)
         {
-            await ResumeAsync(ctx, threads, caller, run, resume, logger);
+            await ResumeAsync(ctx, threads, caller, run, logger);
             return;
         }
 
@@ -105,6 +120,10 @@ public static class MentorAgUiEndpoint
             case MentorAgUiThreads.Refusal.AwaitingAnswer:
                 await RefuseAsync(ctx, StatusCodes.Status409Conflict,
                     "A confirmation of this thread waits for its answer: resume the run that raised it.");
+                return;
+            case MentorAgUiThreads.Refusal.AwaitingResult:
+                await RefuseAsync(ctx, StatusCodes.Status409Conflict,
+                    "A front end's action of this thread waits for its result: send the run with the tool's message.");
                 return;
             case MentorAgUiThreads.Refusal.TooMany:
                 await RefuseAsync(ctx, StatusCodes.Status429TooManyRequests, "Every thread of this caller has a run in progress.");
@@ -129,33 +148,47 @@ public static class MentorAgUiEndpoint
         services.GetRequiredService<MentorTurnContext>().Surface = MentorActionSurface.AgUi;
 
         var turn = lease.BeginTurn(options.ResumeWindow, logger);
+
+        // Story 1790 — the front end's tools are the page's actions for this run, in place of the run before's, and run
+        // in the client through this turn.
+        if (run.Page is { } page)
+            MentorAgUiFrontEnd.Show(services, page, turn, logger);
+
+        // Story 1790, slice 3 — the data the front end declares for this run, in place of the run before's.
+        if (options.FrontEndContext)
+            MentorAgUiContext.Show(services, run.Context, lease.Entry, logger);
+
         turn.Start(services.GetRequiredService<IMentorOrchestrator>(), run.Text, (run.ThreadId, run.RunId), ctx.RequestAborted);
         await turn.PumpAsync(ctx);
     }
 
     /// <summary>
     /// A resume: the answer to a confirmation of this thread, from the caller it was raised for, and a new run that carries
-    /// the turn on. Refused before anything is answered when no such confirmation waits.
+    /// the turn on. Refused before anything is answered when no such confirmation waits. Story 1790, slice 2 — the same for
+    /// the result of a front end's action (<see cref="RunRequest.Result"/>), which answers only a call of the turn.
     /// </summary>
-    private static async Task ResumeAsync(
-        HttpContext ctx, MentorAgUiThreads threads, string? caller, RunRequest run, ResumeAnswer resume, ILogger logger)
+    private static async Task ResumeAsync(HttpContext ctx, MentorAgUiThreads threads, string? caller, RunRequest run, ILogger logger)
     {
-        if (resume.InterruptId is not { } actionId)
+        var result = run.Result;
+        var call = result is not null;
+        if ((call ? result!.CallId : run.Resume!.InterruptId) is not { } actionId)
         {
-            await ResumeNotFoundAsync(ctx, logger);
+            await ResumeNotFoundAsync(ctx, logger, call);
             return;
         }
 
-        switch (threads.TryResume(caller, run.ThreadId, actionId, out var lease))
+        switch (threads.TryResume(caller, run.ThreadId, actionId, out var lease, call))
         {
             case MentorAgUiThreads.Refusal.NotFound:
-                await ResumeNotFoundAsync(ctx, logger);
+                await ResumeNotFoundAsync(ctx, logger, call);
                 return;
             case MentorAgUiThreads.Refusal.Unauthorized:
-                await RefuseAsync(ctx, StatusCodes.Status401Unauthorized, "Sign in to answer this confirmation.");
+                await RefuseAsync(ctx, StatusCodes.Status401Unauthorized,
+                    call ? "Sign in to send the result of this action." : "Sign in to answer this confirmation.");
                 return;
             case MentorAgUiThreads.Refusal.Forbidden:
-                await RefuseAsync(ctx, StatusCodes.Status403Forbidden, "This confirmation was raised for another user.");
+                await RefuseAsync(ctx, StatusCodes.Status403Forbidden,
+                    call ? "This action was called for another user." : "This confirmation was raised for another user.");
                 return;
             case MentorAgUiThreads.Refusal.Busy:
                 await RefuseAsync(ctx, StatusCodes.Status409Conflict, "A run of this thread is in progress.");
@@ -169,15 +202,27 @@ public static class MentorAgUiEndpoint
         {
             // RUN_STARTED of the new run goes first, before the answer lets the turn's next events out.
             var turn = lease!.Turn;
-            if (turn is null || !turn.TryTakeOver(actionId, (run.ThreadId, run.RunId)))
+            if (turn is null || !turn.TryTakeOver(actionId, (run.ThreadId, run.RunId), call))
             {
-                await ResumeNotFoundAsync(ctx, logger);
+                await ResumeNotFoundAsync(ctx, logger, call);
                 return;
             }
             turn.Attach(ctx.RequestAborted);
 
+            // Story 1790, slice 2: whether the action ran, and nothing of what the client wrote about it.
+            if (result is not null)
+            {
+                turn.Answer(ran: !result.Failed);
+                logger.LogInformation("[MentorAgent:AG-UI] run.tool-result: the front end's action {Outcome}; its content is not read.",
+                    result.Failed ? "failed" : "ran");
+                WriteStreamHeaders(ctx);
+                await turn.PumpAsync(ctx);
+                return;
+            }
+
             // As /mentor/approve answers, with who answered going with the answer (story 180).
             var services = lease.Services;
+            var resume = run.Resume!;
             var answered = await ServerEndpointExtensions.AnswerAsync(
                 services.GetRequiredService<IMentorStateService>(), services.GetRequiredService<MentorApprovalStore>(),
                 actionId, resume.Approved, ctx.User);
@@ -187,7 +232,7 @@ public static class MentorAgUiEndpoint
             if (!answered)
             {
                 turn.Detach();
-                await ResumeNotFoundAsync(ctx, logger);
+                await ResumeNotFoundAsync(ctx, logger, call: false);
                 return;
             }
 
@@ -197,8 +242,14 @@ public static class MentorAgUiEndpoint
         }
     }
 
-    private static Task ResumeNotFoundAsync(HttpContext ctx, ILogger logger)
+    private static Task ResumeNotFoundAsync(HttpContext ctx, ILogger logger, bool call)
     {
+        if (call)
+        {
+            logger.LogWarning("[MentorAgent:AG-UI] run.tool-result-refused: a tool's message, and no front end's action of this thread waits for its result — nothing runs.");
+            return RefuseAsync(ctx, StatusCodes.Status404NotFound, "No action of this thread waits for a result.");
+        }
+
         logger.LogWarning("[MentorAgent:AG-UI] run.resume-refused: a resume, and no confirmation of this thread waits for its answer — nothing runs.");
         return RefuseAsync(ctx, StatusCodes.Status404NotFound, "No confirmation of this thread waits for an answer.");
     }
@@ -220,8 +271,21 @@ public static class MentorAgUiEndpoint
     /// <summary>What a resume answers: the confirmation, when its id is one, and the answer.</summary>
     private sealed record ResumeAnswer(Guid? InterruptId, bool Approved);
 
-    /// <summary>What the endpoint reads of a <c>RunAgentInput</c>, or why it cannot run it.</summary>
-    private sealed record RunRequest(string ThreadId, string RunId, string Text, ResumeAnswer? Resume, string? Problem)
+    /// <summary>
+    /// Story 1790, slice 2 — the result of a front end's action: the call, when its id is one, and whether the tool's message
+    /// has an <c>error</c>. Its content is not here: it is never read.
+    /// </summary>
+    private sealed record ToolResult(Guid? CallId, bool Failed);
+
+    /// <summary>
+    /// What the endpoint reads of a <c>RunAgentInput</c>, or why it cannot run it. <paramref name="Page"/> only with
+    /// <see cref="MentorAgUiOptions.FrontEndActions"/>, and not in a resume, which carries on the turn of the run before;
+    /// <paramref name="Result"/> only with it too, when the last message is a tool's. <paramref name="Context"/> only with
+    /// <see cref="MentorAgUiOptions.FrontEndContext"/>, and not in a resume or a result either.
+    /// </summary>
+    private sealed record RunRequest(
+        string ThreadId, string RunId, string Text, ResumeAnswer? Resume, string? Problem, MentorAgUiFrontEnd.Page? Page = null,
+        ToolResult? Result = null, MentorAgUiContext.Declared? Context = null)
     {
         internal static RunRequest Refused(string problem) => new("", "", "", null, problem);
     }
@@ -230,7 +294,7 @@ public static class MentorAgUiEndpoint
     /// Reads the body as JSON, field by field, rather than as a <c>RunAgentInput</c>: what is not read here cannot reach
     /// a turn by a path nobody looked at.
     /// </summary>
-    private static async Task<RunRequest> ReadAsync(HttpContext ctx)
+    private static async Task<RunRequest> ReadAsync(HttpContext ctx, MentorAgUiOptions options)
     {
         using var body = await JsonDocument.ParseAsync(ctx.Request.Body, default, ctx.RequestAborted);
         var root = body.RootElement;
@@ -255,14 +319,36 @@ public static class MentorAgUiEndpoint
             return RunRequest.Refused(lastIsUser);
 
         var last = messages[messages.GetArrayLength() - 1];
+
+        // Story 1790, slice 2 — the result of a front end's action, only when the application runs them.
+        if (options.FrontEndActions && last.ValueKind == JsonValueKind.Object
+            && last.TryGetProperty("role", out var lastRole) && lastRole.ValueKind == JsonValueKind.String && lastRole.GetString() == "tool")
+            return ReadResult(threadId, runId, last);
+
         if (last.ValueKind != JsonValueKind.Object
             || !last.TryGetProperty("role", out var role) || role.ValueKind != JsonValueKind.String || role.GetString() != "user")
             return RunRequest.Refused(lastIsUser);
 
         var text = TextOf(last);
-        return string.IsNullOrWhiteSpace(text)
-            ? RunRequest.Refused("The last message of the user has no text: this version reads text only.")
-            : new RunRequest(threadId, runId, text, null, null);
+        if (string.IsNullOrWhiteSpace(text))
+            return RunRequest.Refused("The last message of the user has no text: this version reads text only.");
+
+        // Story 1790 — each off, as up to 1.8.0: neither the tools nor forwardedProps are read, nor the context.
+        MentorAgUiFrontEnd.Page? page = null;
+        if (options.FrontEndActions)
+        {
+            page = MentorAgUiFrontEnd.Read(root, options, out var problem);
+            if (problem is not null) return RunRequest.Refused(problem);
+        }
+
+        MentorAgUiContext.Declared? context = null;
+        if (options.FrontEndContext)
+        {
+            context = MentorAgUiContext.Read(root, out var problem);
+            if (problem is not null) return RunRequest.Refused(problem);
+        }
+
+        return new RunRequest(threadId, runId, text, null, null, page, Context: context);
     }
 
     /// <summary>
@@ -271,6 +357,24 @@ public static class MentorAgUiEndpoint
     /// learns that it is not read; inside the payload, nothing but <c>approved</c> is read — a <c>toolCall</c> there is
     /// the SDK client's own, and never decides what runs.
     /// </summary>
+    /// <summary>
+    /// Story 1790, slice 2 — a tool's message as the result of a front end's action: its <c>toolCallId</c>, and whether it
+    /// has an <c>error</c> (a string with text). Its content, and the text of the error, are the client's and never read.
+    /// </summary>
+    private static RunRequest ReadResult(string threadId, string runId, JsonElement message)
+    {
+        if (!message.TryGetProperty("toolCallId", out var id) || id.ValueKind != JsonValueKind.String)
+            return RunRequest.Refused("A tool's message needs the 'toolCallId' of the action it is the result of.");
+
+        var failed = message.TryGetProperty("error", out var error)
+                     && error.ValueKind != JsonValueKind.Null
+                     && !(error.ValueKind == JsonValueKind.String && string.IsNullOrEmpty(error.GetString()));
+
+        // An id that is not one of ours answers nothing: 404 later, like an id that is.
+        Guid? callId = Guid.TryParse(id.GetString(), out var parsed) ? parsed : null;
+        return new RunRequest(threadId, runId, "", null, null, Result: new ToolResult(callId, failed));
+    }
+
     private static RunRequest ReadResume(string threadId, string runId, JsonElement resume)
     {
         const string shape = "'resume' answers one confirmation: [{\"interruptId\":\"…\",\"status\":\"resolved\",\"payload\":{\"approved\":true}}]," +

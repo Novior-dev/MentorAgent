@@ -29,7 +29,8 @@ namespace Novior.MentorAgent.Tests.Server;
 /// The rule is the same one <c>/mentor/session</c> uses: <b>ownership</b>, not merely
 /// authentication. A confirmation raised on a connection owned by an authenticated principal may be
 /// answered only by that principal; when the owner is anonymous, or when the confirmation did not
-/// come from a hub connection at all (SSE, in-process Blazor Server), behaviour is unchanged.
+/// come from a hub connection at all (in-process Blazor Server), behaviour is unchanged. One raised
+/// on an SSE request has its own owner since BUG-314: <see cref="SseApprovalOwnershipTests"/>.
 /// </para>
 /// </summary>
 public sealed class ApprovalOwnershipTests
@@ -143,8 +144,7 @@ public sealed class ApprovalOwnershipTests
     public async Task A_host_without_authentication_keeps_working()
     {
         // No principal on the connection means there is nothing to compare. Failing closed here
-        // would break HITL for every unauthenticated application — and for SSE clients, whose
-        // confirmations never pass through a hub connection at all.
+        // would break HITL for every unauthenticated application.
         await using var app = Script(await ServerAppFactory.CreateAsync());   // no userId
         await using var hub = app.CreateHubConnection();
         var (turn, actionId) = await ParkAsync(app, hub);

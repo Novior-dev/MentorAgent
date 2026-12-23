@@ -384,9 +384,9 @@ public sealed class ActionPolicyTests
         await FlushAsync(host);
 
         ada.ToolNames.Should().Contain("count_open_orders");
-        (ada.Instructions ?? "").Should().NotContain("NOT available to this user");
+        (ada.Instructions ?? "").Should().NotContain("Some other actions of this application are not available to this user");
         bob.ToolNames.Should().NotContain("count_open_orders").And.Contain("show_order_card");
-        (bob.Instructions ?? "").Should().Contain("Some other actions of this application are NOT available to this user on this turn")
+        (bob.Instructions ?? "").Should().Contain("Some other actions of this application are not available to this user on this turn")
             .And.NotContain("count_open_orders", "the notice names no action");
 
         // bob's model calls it anyway: refused, and never run. BUG-233 — as not offered, without asking the policy again.

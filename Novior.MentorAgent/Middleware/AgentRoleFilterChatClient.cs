@@ -171,7 +171,7 @@ internal sealed class AgentRoleFilterChatClient : DelegatingChatClient
         // Signing in may help whoever can sign in only with a tool left out for its roles, not one a policy left out.
         var leftForRoles = tools.OfType<AIFunction>().Any(f => ForItsRoles(f.Name, f.UnderlyingMethod));
         var notice = RoleFilterChatClient.Notice(signInMayHelp: leftForRoles && user is null && _turn.CanSignIn, _turn.Language);
-        copy.Instructions = string.IsNullOrEmpty(copy.Instructions) ? notice : copy.Instructions + "\n\n" + notice;
+        copy.Instructions = MentorPromptBuilder.AppendKeepingLeftRuleLast(copy.Instructions, notice);
         return copy;
     }
 

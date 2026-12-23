@@ -168,6 +168,51 @@ public sealed class SentenceScoringFilterTests
         logs.ScopedRecords.Should().Contain(r => r.Level == LogLevel.Warning && r.Message.Contains("sentences"));
     }
 
+    // #2298: the summary line names what was sent and the best action left out, with their scores, and never the message.
+
+    [Fact]
+    public async Task The_summary_line_names_the_actions_sent_and_the_best_left_out_with_their_scores()
+    {
+        var logs = new TestLogCollector();
+        var (client, _) = Build(Geometry(), logs);
+
+        await Send(client, Count, CountPending, LogNote);
+
+        var line = logs.ScopedRecords.Should().ContainSingle(r => r.Level == LogLevel.Debug && r.Message.Contains("tools sent ("))
+            .Subject.Message;
+        line.Should().EndWith("minScore=0.35); matched: count_pending_orders 1.000; best left out: log_order_note 0.000.",
+            "each action sent with its score, and the best-ranked that was not");
+        line.Should().NotContain(Count).And.NotContain("pending?", "names and scores only, never the user's words");
+    }
+
+    [Fact]
+    public async Task With_every_action_sent_the_summary_line_says_none_was_left_out_and_never_quotes_the_message()
+    {
+        var logs = new TestLogCollector();
+        var (client, _) = Build(Geometry(), logs);
+
+        await Send(client, Compound, CountPending, LogNote);
+
+        logs.ScopedRecords.Should().ContainSingle(r => r.Level == LogLevel.Debug && r.Message.Contains("tools sent ("))
+            .Subject.Message.Should()
+            .EndWith("; matched: count_pending_orders 1.000, log_order_note 1.000; best left out: none.");
+        logs.ScopedRecords.Should().NotContain(r => r.Message.Contains(Count) || r.Message.Contains(Note)
+                                                    || r.Message.Contains("1004") || r.Message.Contains("reviewed"),
+            "no line of the filter carries the user's words");
+    }
+
+    [Fact]
+    public void The_selection_lists_the_actions_in_the_order_they_were_sent_and_names_one_without_a_score_bare()
+    {
+        var other = AIFunctionFactory.Create(() => 0, "unscored_action", "Not ranked");
+        List<(AIFunction Tool, float Score)> ranked = [(LogNote, 0.512f), (CountPending, 0.4334f)];
+
+        ToolFilterChatClient.Selection(ranked, [CountPending, other]).Should()
+            .Be("matched: count_pending_orders 0.433, unscored_action; best left out: log_order_note 0.512");
+        ToolFilterChatClient.Selection(ranked, []).Should().Be("matched: none; best left out: log_order_note 0.512");
+        ToolFilterChatClient.Selection([], []).Should().Be("matched: none; best left out: none");
+    }
+
     [Fact]
     public async Task A_sentence_that_asks_for_the_web_search_declares_it()
     {

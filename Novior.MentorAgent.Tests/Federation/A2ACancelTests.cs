@@ -251,19 +251,19 @@ public sealed class A2ACancelTests
         var observer = new RecordingActionObserver();
         await using var app = await HostAsync(observer);
         app.Chat.ChunkDelay = TimeSpan.FromMilliseconds(100);
-        app.Chat.Say("Two.").Say("There are two open orders at the moment, both of them placed earlier this week.");
+        app.Chat.Say("Two.").Say("DATA").Say("There are two open orders at the moment, both of them placed earlier this week.");
         var client = await ClientAsync(app);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         var taskId = await StartAsync(app, client, "how many open orders are there?", Ask.Streamed, deadline.Token);
-        await Until(() => app.Chat.CallCount == 2, "the second attempt to start streaming");
+        await Until(() => app.Chat.CallCount == 3, "the second attempt to start streaming");   // after the judge (BUG-312)
         await Task.Delay(250);
 
         await client.CancelTaskAsync(new CancelTaskRequest { Id = taskId }, deadline.Token);
         await Until(() => Ended(app, taskId), "the turn to end");
         await Task.Delay(300);
 
-        app.Chat.CallCount.Should().Be(2, "nobody judges the reply of a cancelled task");
+        app.Chat.CallCount.Should().Be(3, "nobody judges the reply of a cancelled task");
         app.Logs.ExceptionText.Should().BeEmpty();
         (await StateAsync(client, taskId, deadline.Token)).Should().Be(TaskState.Canceled);
     }

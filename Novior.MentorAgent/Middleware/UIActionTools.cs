@@ -119,6 +119,17 @@ internal sealed class UIActionTools
 
             if (!taken.Add(reg.ActionName))
             {
+                // Story 1790 (agui.tool-name-taken) — a front end's tool: the catalogue lists it as rejected, and the log
+                // says it once, not at every request. The name has the shape of a tool's name (page.name-shape).
+                if (_page is MentorPageContext { FromFrontEnd: true } frontEnd)
+                {
+                    if (frontEnd.Reject(reg.ActionName, MentorPageContext.FrontEndNameTaken))
+                        _logger.LogWarning(
+                            "[MentorAgent:AG-UI] agui.tool-name-taken: the front end's tool '{Name}' has the name of a tool the turn already offers, and is not offered.",
+                            reg.ActionName);
+                    continue;
+                }
+
                 _logger.LogWarning(
                     "[MentorAgent] UI action '{Name}' conflicts with an existing tool — skipped.", reg.ActionName);
                 continue;

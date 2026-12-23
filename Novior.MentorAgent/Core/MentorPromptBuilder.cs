@@ -215,6 +215,57 @@ internal sealed class MentorPromptBuilder
             """;
     }
 
+    /// <summary>
+    /// BUG-306 — what closes the instructions of every specialist of this application, the host's own included, as the
+    /// team decision protocol closes a member's: when the request asked for something its tools do not do, the
+    /// specialist says which part in a line the library reads and removes (<see cref="LeftLinePrefix"/>), and the
+    /// coordinator is told that part. Found live: handed a message with two requests, the specialist did its own and
+    /// wrote "here I cannot log notes", the other was one of the coordinator's actions, and the coordinator relayed it.
+    /// </summary>
+    /// <remarks>
+    /// Written as the team protocol is, with a MUST, the exact line and an example: measured live, the first wording
+    /// ("end your answer with one line") was not followed. It stays the last thing the specialist reads
+    /// (<see cref="WithLeftRuleLast"/>, <see cref="AppendKeepingLeftRuleLast"/>).
+    /// </remarks>
+    internal const string LeftRule =
+        "Protocol with the coordinator: when part of the request is not something your tools do, do your part, then " +
+        "your answer MUST end with exactly one line `[LEFT: <that part, in the user's words>]` \u2014 for example " +
+        "`[LEFT: log the note \"reviewed\" on order 1004]`. Never write it when you did everything.";
+
+    /// <summary>BUG-306 — how the line of <see cref="LeftRule"/> starts.</summary>
+    internal const string LeftLinePrefix = "[LEFT:";
+
+    /// <summary>BUG-306 — <paramref name="instructions"/> of a specialist of this application, closed with <see cref="LeftRule"/>.</summary>
+    internal static string WithLeftRule(string instructions)
+        => instructions.TrimEnd() + Environment.NewLine + Environment.NewLine + LeftRule;
+
+    /// <summary>
+    /// BUG-306 — <paramref name="instructions"/> with <see cref="LeftRule"/> moved to their end, where something was
+    /// added after it (the handoff workflow's own instructions); the same instance when it is already last or absent.
+    /// </summary>
+    internal static string WithLeftRuleLast(string instructions)
+    {
+        var at = instructions.LastIndexOf(LeftRule, StringComparison.Ordinal);
+        if (at < 0 || instructions.AsSpan(at + LeftRule.Length).IsWhiteSpace()) return instructions;
+
+        var head = instructions[..at].TrimEnd();
+        var tail = instructions[(at + LeftRule.Length)..].Trim();
+        return (head.Length == 0 ? tail : head + "\n\n" + tail) + "\n\n" + LeftRule;
+    }
+
+    /// <summary>
+    /// <paramref name="instructions"/> with <paramref name="addition"/> after them, as a middleware adds its notice; when
+    /// they close with <see cref="LeftRule"/>, the addition goes before it, so the rule stays the last thing the
+    /// specialist reads (BUG-306).
+    /// </summary>
+    internal static string AppendKeepingLeftRuleLast(string? instructions, string addition, string separator = "\n\n")
+    {
+        if (string.IsNullOrEmpty(instructions)) return addition;
+        if (!instructions.EndsWith(LeftRule, StringComparison.Ordinal)) return instructions + separator + addition;
+        var head = instructions[..^LeftRule.Length].TrimEnd();
+        return (head.Length == 0 ? addition : head + separator + addition) + "\n\n" + LeftRule;
+    }
+
     // -- Team Member (Level 3) -------------------------------------------------
 
     /// <summary>

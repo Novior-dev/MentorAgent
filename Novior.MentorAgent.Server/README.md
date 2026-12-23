@@ -256,7 +256,7 @@ breaks except those features.
 | `error` | `message`, `code` (optional) | The turn failed. Followed by `completed`. `code` is `assistant.off` (from 1.6.0) when the turn was refused before it reached the model, because the application turned its assistant off; a turn that started and then failed has no `code` |
 | `cards` | `cards[]` | [Generative cards](#generative-ui--cards-level-2) — camelCase, string enums |
 | `navigation` | `url` | The assistant called `navigate_to`. Route however your framework routes |
-| `confirmationRequired` | `actionId`, `tool`, `message` | A gated action is withheld. Answer with `POST /mentor/approve?actionId=…&approved=true|false` — the stream stays open and resumes on your verdict |
+| `confirmationRequired` | `actionId`, `tool`, `message` | A gated action is withheld. Answer with `POST /mentor/approve?actionId=…&approved=true|false`, with the credentials of this request: only its user may answer (from 1.9.0) — the stream stays open and resumes on your verdict |
 | `answering` | `kind`, `name`, `team` (team members only) | Who answers in this turn, before the text that comes from it (from 1.6.0): `kind` is `coordinator`, `specialist`, `remote` or `teamMember`, as in the hub's `AgentAnswering`. The assistant still writes the reply of a delegated turn: this says where it comes from |
 
 ```javascript
@@ -1244,11 +1244,13 @@ A turn here passes the same gate, policies and per-user limits as on the hub and
 policies see it as `MentorActionSurface.AgUi` (tag `ag-ui`). The cross-site check of `/mentor/chat` applies too.
 
 **What is read of a run.** `threadId`, `runId` (1–128 characters each) and the last message, which must be the
-user's, with its text. Nothing else the client sends reaches the model: its `system`, `developer`, `assistant` and
-`tool` messages, `tools`, `context`, `state` and `forwardedProps` are not read. The conversation of a thread lives on
-the server, keyed by the caller and the `threadId`: another user with the same `threadId` has a conversation of their
-own. Only a signed-in caller keeps a thread from one turn to the next; an anonymous caller's conversation ends with
-its turn.
+user's, with its text — or the tool's, when it carries the result of a front end's action (see
+[A front end's actions and data](#a-front-ends-actions-and-data-copilotkit)). Nothing else the client sends reaches
+the model: its `system`, `developer` and `assistant` messages and its `state` are not read, and its `tools`,
+`forwardedProps` and `context` only when the application turns `FrontEndActions` or `FrontEndContext` on. The
+conversation of a thread lives on the server, keyed by the caller and the `threadId`: another user with the same
+`threadId` has a conversation of their own. Only a signed-in caller keeps a thread from one turn to the next; an
+anonymous caller's conversation ends with its turn.
 
 **The events.**
 
@@ -1317,7 +1319,124 @@ before the interrupt stops the turn; after the interrupt, the turn waits for the
 |---|---|---|
 | `ThreadIdleTimeout` | 20 minutes | A thread with no run for this long is closed; the next run on its `threadId` starts a new conversation |
 | `MaxThreadsPerCaller` | 5 | Past it the thread that waited longest closes; `429` when every thread of the caller has a run in progress |
-| `ResumeWindow` | 5 minutes | How long a confirmation waits for its resume. Must be greater than zero |
+| `ResumeWindow` | 5 minutes | How long a confirmation waits for its resume, and a front end's action for its result. Must be greater than zero |
+| `FrontEndActions` | `false` | The run's `tools` are the UI actions of a page, offered as the policies decide and run in the client |
+| `FrontEndContext` | `false` | The run's `context` reaches the model as the page's data, in the user's last message, for that run only |
+| `PageName` | `"ag-ui"` | The page of the front end's actions when the run names none in `forwardedProps.pageName`: 1–128 characters, not white space only, no control or format character |
+
+#### A front end's actions and data (CopilotKit)
+
+A front end such as CopilotKit declares, in each run, the actions it runs in the browser (`tools`) and the data of its
+page (`context`). Both are off: the endpoint reads them only when the application turns them on.
+
+```csharp
+app.MapMentorAgentAgUi(configure: o =>
+{
+    o.FrontEndActions = true;   // the run's tools: UI actions of its page, run in the client
+    o.FrontEndContext = true;   // the run's context: the page's data, read as content
+    o.PageName = "Orders";      // the page when the run names none in forwardedProps.pageName
+}).RequireAuthorization();
+```
+
+**The page and its actions.** The run names its page in `forwardedProps.pageName` — CopilotKit's
+`properties={{ pageName: "Orders" }}` — or it is `PageName`. Each tool of the run is a UI action of that page, as a
+page declares them on the hub: `IMentorActionCatalog.GetRegistrations()` lists the page as `page:<name>`, and the
+action policies are asked about each action with `Kind` `UI`, the page's name and `MentorActionSurface.AgUi`. An action
+a policy does not allow is not offered, and a call to it is refused at the gate. The tools of a run replace those of
+the run before. A tool's name, description and parameters are the client's text, which the model reads; the page's
+name is the client's choice too, as on the hub, so a policy should not grant anything for a page's name alone.
+
+A tool is not an action, and the catalogue lists it with its rule — the log says so once, without its text — when:
+
+| Rule | The tool |
+|---|---|
+| `page.name-shape` | has no name of 1–64 characters of `A-Z`, `a-z`, `0-9`, `_` and `-` |
+| `agui.tool-limit` | comes after the run's first 64 |
+| `agui.tool-description` | has a description that is not text, longer than 1,024 characters, or with a control or format character other than a tab or a line break |
+| `agui.tool-schema` | has `parameters` that are not a JSON schema object, longer than 16 KB, with a property of another name shape, or whose hint would pass 512 characters |
+| `agui.tool-name-taken` | has the name of an earlier tool of the run, in any case — or of a tool the turn offers already (an action of the application, `navigate_to`, an MCP tool): that one stays, and the front end's is never offered |
+
+**An action runs in the client.** When the gate lets one through, the run ends with its call, under an id of the
+server's, and the turn waits in its thread, as for a confirmation:
+
+```text
+data: {"type":"TOOL_CALL_START","toolCallId":"<id>","toolCallName":"highlight_order"}
+data: {"type":"TOOL_CALL_ARGS","toolCallId":"<id>","delta":"{\"orderId\":\"7\"}"}
+data: {"type":"TOOL_CALL_END","toolCallId":"<id>"}
+data: {"type":"RUN_FINISHED","threadId":"t-1","runId":"r-1","outcome":{"type":"success","pendingToolCallIds":["<id>"]}}
+```
+
+The arguments are always an object of the action's parameters. The result is a new run of the same thread whose last
+message is the tool's, which CopilotKit sends once the action has run:
+
+```json
+{ "threadId": "t-1", "runId": "r-2",
+  "messages": [ { "id": "m-3", "role": "tool", "toolCallId": "<id>", "content": "{\"status\":\"ok\"}" } ] }
+```
+
+Only its `toolCallId`, and whether it carries an `error`, are read — never its content. Without an error the action
+ran; with one it failed (`AgUiToolError`). The model reads only that, and the turn goes on in that run. A policy that
+asks to confirm a front end's action raises the interrupt above first: the call reaches the client only after the yes.
+
+| Answer | When |
+|---|---|
+| `400` | The tool's message has no `toolCallId`; or `FrontEndActions` is off |
+| `401` / `403` | The call was made for a signed-in user, and the result is anonymous / from another user |
+| `404` | Nothing of this thread waits for that `toolCallId`: it was answered already, the window passed, or the server never made it |
+| `409` | A new run of a thread whose action waits for its result |
+
+A result never answers a confirmation, nor a resume a call. Past `ResumeWindow` the action failed with a timeout,
+the turn goes on, and a late result gets `404`. A CopilotKit action declared with `followUp: false` sends no run
+after it runs, so its call waits for the whole window and then fails: leave `followUp` as it is.
+
+**The page's data.** With `FrontEndContext` on, the run's `context` — CopilotKit's `useAgentContext`, whose `value`
+reaches the endpoint as a JSON string — goes to the model as content, never as instructions:
+
+- at most 64 entries (`agui.context-limit`), each with a description of 1–128 characters, not white space only and
+  with no control or format character (`agui.context-description`), and a string value of at most 4,096 characters
+  (`agui.context-value`), 16,384 in all (`agui.context-total`). An entry outside them is left out, and the log says so
+  once, by rule, without its text;
+- one JSON object per line, in a block at the start of the user's last message of that run — after the application's
+  own block when `SessionContextPlacement` is `LastUserMessage`. Never in the instructions, never in the stored
+  conversation: the next run sends its own. The block says the page wrote it, and a value cannot make lines or
+  headings of its own;
+- a request that carries it exposes the conversation to the source `ag-ui.context`: with
+  `ConfirmWritesAfterUntrustedContent` on, an action that writes asks for confirmation, unless
+  `IsTrustedContentSource` trusts that source.
+
+Not with `UseServiceManagedHistory`, nor with a pre-built agent as the coordinator: there the data is left out, and
+`MapMentorAgentAgUi()` logs a warning when it maps the endpoint.
+
+**With CopilotKit.** CopilotKit reaches an AG-UI agent through its Copilot Runtime, a Node server where an `HttpAgent`
+points at the endpoint:
+
+```ts
+import { createServer } from "node:http";
+import { HttpAgent } from "@ag-ui/client";
+import { CopilotRuntime } from "@copilotkit/runtime/v2";
+import { createCopilotNodeListener } from "@copilotkit/runtime/v2/node";
+
+const runtime = new CopilotRuntime({
+  agents: { mentor: new HttpAgent({ url: "https://your-app.example/mentor/ag-ui" }) },
+});
+createServer(createCopilotNodeListener({ runtime, basePath: "/api/copilotkit", cors: true })).listen(4000);
+```
+
+```tsx
+<CopilotKitProvider runtimeUrl="http://localhost:4000/api/copilotkit" agentId="mentor"
+                    properties={{ pageName: "Orders" }}
+                    headers={{ Authorization: `Bearer ${token}` }}>
+```
+
+The runtime forwards the `Authorization` header to the endpoint; a cookie does not reach it. Its requests come from a
+server, with no `Origin`, so the cross-site check does not stop them: map the endpoint with `RequireAuthorization()`.
+The runtime sends usage telemetry to CopilotKit unless its environment sets `COPILOTKIT_TELEMETRY_DISABLED=true` (or
+`DO_NOT_TRACK=1`).
+
+In development, on a page served from localhost, CopilotKit 1.91 shows its Inspector by default; the Inspector loads
+its notifications and HUD from `cdn.copilotkit.ai` (with the SDK's version in the request) and a font from Google
+Fonts. A page that must not call anything outside its own origin passes `enableInspector={false}` to
+`CopilotKitProvider`. On remote hosts and in production builds the Inspector is always off.
 
 ---
 
@@ -1330,7 +1449,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
 
 ```html
 <script type="module">
-  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.8.0';
+  import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.9.0';
 
   const connection = new signalR.HubConnectionBuilder()
     .withUrl('https://api.example.com/mentor-hub', { accessTokenFactory: () => token() })
@@ -1374,7 +1493,7 @@ the front end's own `@microsoft/signalr` connection. No npm package is needed.
   The script has the CORS of the hub: the host's `app.UseCors(...)` (see [CORS](#cors--required-for-cross-origin-clients)),
   and a `RequireCors` given to `configureTransports`. It is served to anyone, also when the hub requires a user: it is
   the library's code, and a browser loads a module without the front end's token.
-- **The cache.** The address with the package's version (`?v=1.8.0`) is cached for a year; any other is checked with
+- **The cache.** The address with the package's version (`?v=1.9.0`) is cached for a year; any other is checked with
   the server each time. Change the `?v=` with the package.
 - **The assistant turned off.** When the application turns its assistant off (an `IMentorAssistantStatus` registered
   in the server), `mentor.assistantIsOn()` is `false`: read with `GetAssistantStatus` when `attach` runs and at every
@@ -1410,7 +1529,7 @@ anything else, so here is what each endpoint exposes and what to do about it.
 |---|---|---|---|
 | `/mentor-hub` | ✅ | Run turns — **your model spend** | `configureTransports` |
 | `GET`/`POST /mentor/chat` | ✅ | Run turns — **your model spend** | `configureTransports` |
-| `POST /mentor/approve` | — | For a confirmation raised over the **hub**: nothing, because only the principal it was raised for may answer it. A confirmation raised over **SSE** (or in-process) has no recorded owner, so anyone holding its `actionId` can answer it. Keep `/mentor/chat` authenticated and treat the `actionId` as a secret. When the hub connection closes, its turn ends with it, and a late answer gets `404` | *(enforced for hub connections)* |
+| `POST /mentor/approve` | — | Nothing: only the principal a confirmation was raised for may answer it, over the **hub** and, from 1.9.0, over **SSE** (the user of the `/mentor/chat` request): `401` for a caller not signed in, `403` for another user. A confirmation raised for a caller not signed in, or in-process, has no owner to check, so anyone holding its `actionId` can answer it: keep `/mentor/chat` authenticated. When the hub connection closes or the SSE request ends, its turn ends with it, and a late answer gets `404` | *(enforced for the hub and SSE)* |
 | `POST /mentor/cancel` | — | Nothing: owner-only, same rule | *(enforced)* |
 | `POST /mentor/recipe-result` | — | Nothing: owner-only, same rule | *(enforced)* |
 | `POST /mentor/ui-action-result` | — | Nothing: owner-only, same rule | *(enforced)* |
@@ -1476,7 +1595,8 @@ app.MapMentorAgentServer(configureTransports: e => e.RequireAuthorization("Mento
 ### Why approve, cancel and session need no flag
 
 Those three take an `actionId` or a `connectionId` and act on somebody's live conversation. They are
-**owner-checked** by the package: when the connection was opened by an authenticated principal, only
+**owner-checked** by the package: when the hub connection was opened by an authenticated principal (for
+a confirmation raised over SSE, from 1.9.0, when the `/mentor/chat` request was sent by one), only
 that principal may use them — an anonymous caller gets `401`, a *different* signed-in user gets
 `403`. Being signed in is not the same as being the owner, which is why a plain
 `RequireAuthorization()` on them would not have been enough.
@@ -1485,13 +1605,13 @@ The principal is recognised by its `NameIdentifier` claim, else `sub`, else `oid
 Windows authentication and JwtBearer with `MapInboundClaims = false` pass the check too. A name never
 matches another user's `NameIdentifier`.
 
-When the connection carries no principal — an unauthenticated host, or an SSE client whose
-confirmation never passed through a hub connection — there is nothing to compare and behaviour is
-unchanged.
+When the hub connection or the `/mentor/chat` request carries no principal — an unauthenticated host, or
+a caller not signed in — or the confirmation was raised in process, there is nothing to compare and
+behaviour is unchanged: keep `/mentor/chat` authenticated.
 
 ### Calling approve, cancel and session from an authenticated client
 
-The owner check compares the principal on the **HTTP request** with the one that opened the hub connection. These calls must therefore carry the same identity as the hub. A bare `fetch` does not. With bearer tokens it sends no `Authorization` header, and cross-origin it sends no cookies. Either way the request is anonymous and gets `401`, and the confirmation, the Stop or the restore silently does nothing.
+The owner check compares the principal on the **HTTP request** with the one that opened the hub connection, or, for a confirmation raised over SSE, the one that sent the `/mentor/chat` request (from 1.9.0). These calls must therefore carry the same identity as the hub. A bare `fetch` does not. With bearer tokens it sends no `Authorization` header, and cross-origin it sends no cookies. Either way the request is anonymous and gets `401`, and the confirmation, the Stop or the restore silently does nothing.
 
 ```javascript
 const connection = new signalR.HubConnectionBuilder()
@@ -2157,8 +2277,8 @@ connection.on('ConfirmationRequired', (actionId, toolName, message) => {
 **What `POST /mentor/approve` answers.** `200`: the waiting turn received the answer. `404`: nothing is
 waiting for it any more — it was answered already, nobody answered it within `ConfirmationTimeout`, the turn
 was stopped, or the connection that raised it
-has closed (a connection's turn ends with it). `401` / `403`: the caller is not the connection's
-principal. A `404` is not a fault: close the dialog.
+has closed (a connection's turn ends with it), or its SSE request has ended. `401` / `403`: the caller is not the
+principal it was raised for: the hub connection's or, from 1.9.0, the SSE request's. A `404` is not a fault: close the dialog.
 
 Over AG-UI a confirmation is an interrupt of the run, answered by a resume — not by `/mentor/approve`: see
 [Option C — AG-UI](#option-c--ag-ui).
@@ -2876,7 +2996,8 @@ What a peer gets — the caller is a program, not a person:
 - **No onward delegation.** A turn that arrives over A2A is not offered this host's own `RemoteAgents` (they are left out of its handoff workflow, its prompt and the `route_to_specialist` description). Your local specialists, declarative agents, teams and tools still serve it. Two hosts can therefore be each other's remote agent without looping, but **chaining A → B → C through a MentorAgent host is not supported in 1.0**. Point A at C directly.
 - **A marked answer.** The reply's message carries `"aiGenerated": true` in its metadata: the machine-readable marker of AI-generated text. The working message and the error messages do not.
 - **A failed task, never an empty one.** A turn that produced no reply is reported to the caller as **failed** ("this agent could not produce a reply to the request"), and a warning is logged on this host.
-- **A cancel that stops.** `CancelTask` stops the task's turn as Stop does: no action starts after it, nothing more is reported, and the task ends `Canceled` — streamed, with `returnImmediately` or waiting for the answer. If `MapMentorAgentA2A()` warns that it cannot wrap the A2A SDK's request handler, the call in progress of a cancelled task reads `session-ended` instead of `stop`.
+- **A cancel that stops.** `CancelTask` stops the task's turn as Stop does: no action starts after it, nothing more is reported, and the task ends `Canceled` — streamed, with `returnImmediately` or waiting for the answer. If `MapMentorAgentA2A()` warns that it cannot wrap the A2A SDK's request handler, the call in progress of a cancelled task reads `session-ended` instead of `stop`, and callers are not kept to their own tasks.
+- **Its own tasks only.** A task belongs to the caller that started it: another caller is answered as for a task that does not exist, and `ListTasks` returns only the caller's own. The caller is known by its `NameIdentifier`, `sub`, `oid` or name, and by who issued it, so a renewed token still finds its tasks. A caller that is not signed in, or whose principal carries none of them, gets an empty `ListTasks`, and whoever has the id of a task it started can read it: protect the endpoint with `MapMentorAgentA2A(configure: e => e.RequireAuthorization())`, and give each calling service an identity of its own.
 - **Any host kind can serve.** Headless servers and Blazor Server hosts both answer A2A tasks.
 
 On the consuming side, when this host has `RemoteAgents`, every `route_to_specialist` result opens with its source: a local specialist's answer says no remote agent was contacted, a remote answer is marked as that system's data, and a remote agent that was named but never took part produces `NOT <NAME>'S ANSWER` plus a warning — so the assistant cannot present a local answer as the remote one. A turn that ends before a remote agent's answer, a Stop above all, cancels the task it delegated (`CancelTask`), so a MentorAgent peer starts no action once the cancel arrives (BUG-210).

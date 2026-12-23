@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Novior.MentorAgent.Abstractions.Models;
+using Novior.MentorAgent.Core;
 
 namespace Novior.MentorAgent.Middleware;
 
@@ -189,7 +190,7 @@ internal sealed class AnnouncedActionChatClient(IChatClient innerClient, ILogger
         if (options?.ConversationId is not null || serviceHistory)
         {
             var copy = options?.Clone() ?? new ChatOptions();
-            copy.Instructions = string.IsNullOrEmpty(copy.Instructions) ? instruction : copy.Instructions + "\n\n" + instruction;
+            copy.Instructions = MentorPromptBuilder.AppendKeepingLeftRuleLast(copy.Instructions, instruction);
             return (messages, copy);
         }
 

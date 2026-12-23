@@ -47,7 +47,8 @@ internal sealed class MentorSkillsBuilder
 
     public MentorSkillsBuilder(
         IOptions<MentorOptions> options,
-        IHostEnvironment env,
+        // Story 1304 - null in a container without a generic host (a WPF or Windows Forms window).
+        IHostEnvironment? env,
         ILogger<MentorSkillsBuilder> logger,
         ILoggerFactory loggerFactory,
         // Optional so the builder can still be constructed by hand outside DI (several suites do,
@@ -94,12 +95,17 @@ internal sealed class MentorSkillsBuilder
     /// root has not misconfigured anything, and a warning on every startup is how people learn to
     /// ignore logs.
     /// </para>
+    ///
+    /// <para>
+    /// A WPF or Windows Forms window has no environment at all: its template builds a plain ServiceCollection, with
+    /// no generic host, and the application directory is again where its content files land (story 1304).
+    /// </para>
     /// </summary>
-    private static string ResolveContentRoot(IHostEnvironment env, ILogger logger)
+    private static string ResolveContentRoot(IHostEnvironment? env, ILogger logger)
     {
         try
         {
-            var root = env.ContentRootPath;
+            var root = env?.ContentRootPath;
             if (!string.IsNullOrWhiteSpace(root)) return root;
         }
         catch (NotImplementedException)

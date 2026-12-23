@@ -1001,7 +1001,8 @@ public sealed class MentorOptions
     /// <summary>
     /// How often the durable-dashboard persistence service flushes the current snapshot to a registered
     /// <c>IMentorMetricsStore</c> (it also flushes once on graceful shutdown). Only active when a custom
-    /// store is registered. Default: 30 seconds.
+    /// store is registered and the application runs on a generic host (ASP.NET Core, a worker): a MAUI app or a WPF
+    /// or Windows Forms window runs no hosted service, so there the snapshot is not flushed. Default: 30 seconds.
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Startup)]
     public TimeSpan MetricsPersistenceInterval { get; set; } = TimeSpan.FromSeconds(30);
@@ -1178,7 +1179,8 @@ public sealed class MentorOptions
     /// warm-up itself never fails the boot: an application that refuses to start because a remote
     /// MCP server is down would be the worse failure. An invalid configuration does stop the host,
     /// because the options are validated when it starts. It needs a generic host (ASP.NET Core, a
-    /// worker): a MAUI app runs no hosted service, so there the option does nothing.
+    /// worker): a MAUI app, or a WPF or Windows Forms window, runs no hosted service, so there the option does
+    /// nothing, and the first message builds the coordinator.
     /// </para>
     /// </summary>
     [MentorOptionReadAt(MentorOptionReadAt.Startup)]

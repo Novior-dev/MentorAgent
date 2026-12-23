@@ -49,6 +49,20 @@ internal static class UntrustedContentSources
     }
 
     /// <summary>
+    /// What <paramref name="source"/> returned has been read during the turn: counted for BUG-306 whether the option is
+    /// on or off, unless the application trusts the source; and, with the option on, the conversation is exposed to it
+    /// (<see cref="Expose"/>). With the option off nothing else happens: no exposure, so no confirmation and nothing in
+    /// the session.
+    /// </summary>
+    internal static void Read(MentorOptions options, MentorTurnContext? turn, string? source, ILogger logger)
+    {
+        if (turn is null || string.IsNullOrEmpty(source)) return;
+        if (IsTrusted(options, source, logger)) return;
+        turn.NoteUntrustedRead();
+        if (options.ConfirmWritesAfterUntrustedContent) turn.Expose(source);
+    }
+
+    /// <summary>
     /// Whether <see cref="MentorOptions.IsUntrustedContentAction"/> says that what the action returns is content the
     /// application does not control. A predicate that throws says yes, and says so: the safe side is to ask.
     /// </summary>

@@ -34,7 +34,7 @@ Ollama, any provider that offers one.
 
 | Package | Install when |
 |---------|-------------|
-| **Novior.MentorAgent** ← you are here | Blazor Server app (the most common case), or a .NET MAUI Blazor Hybrid app |
+| **Novior.MentorAgent** ← you are here | Blazor Server app (the most common case), or a Blazor Hybrid app (.NET MAUI, WPF, Windows Forms) |
 | [Novior.MentorAgent.Server](https://www.nuget.org/packages/Novior.MentorAgent.Server) | Web API, headless backend, or any client that is not Blazor Server (WASM, React, mobile) — adds the SignalR hub (`/mentor-hub`), the SSE endpoint (`/mentor/chat`) and the HTTP approve/cancel endpoints. Also the **MCP server** and the **A2A agent** (`AddMentorAgentMcp()` / `MapMentorAgentMcp()`, `AddMentorAgentA2A()` / `MapMentorAgentA2A()`): a Blazor Server app that publishes either one needs this package too, without the hub |
 | [Novior.MentorAgent.Blazor](https://www.nuget.org/packages/Novior.MentorAgent.Blazor) | Blazor WASM / Blazor Auto **client** project |
 | [Novior.MentorAgent.Abstractions](https://www.nuget.org/packages/Novior.MentorAgent.Abstractions) | **Never install directly** — transitive dependency included automatically |
@@ -291,7 +291,7 @@ In `MainLayout.razor` (or `App.razor`):
 <ChatWidget />
 ```
 
-That's it. The widget injects its own CSS and JS automatically — no changes to `App.razor` or `_Host.cshtml` are required. Only `ChatWidget` does this: a surface composed from the package's components without `ChatWidget` must add the `<link>` to `_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.8.0` and the `<script>` for `_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.8.0` itself, or it renders unstyled and voice, paste and drag-and-drop stay off. The `?v=` is the version of the package you install: change it when you upgrade.
+That's it. The widget injects its own CSS and JS automatically — no changes to `App.razor` or `_Host.cshtml` are required. Only `ChatWidget` does this: a surface composed from the package's components without `ChatWidget` must add the `<link>` to `_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.9.0` and the `<script>` for `_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.9.0` itself, or it renders unstyled and voice, paste and drag-and-drop stay off. The `?v=` is the version of the package you install: change it when you upgrade.
 
 > **The widget must be interactive.** In a Blazor Web App make the app interactive as a whole — `<Routes @rendermode="InteractiveServer" />` in `App.razor` (the template's *Interactivity location: Global*). In a layout that renders statically, `<ChatWidget />` shows its button and nothing happens when it is clicked. A page rendered statically has no circuit either, so it cannot register `IMentorPageContext` data or UI actions. For Auto / WebAssembly apps see [Blazor Server vs Blazor WASM](#blazor-server-vs-blazor-wasm).
 
@@ -712,7 +712,7 @@ Implementing `IMentorAgent` is optional — it is an empty marker interface that
 
 > ⚠️ **Important:** agent names in `HandoffTo` must match exactly the `Name` in the target `[MentorAgent]` attribute (case-insensitive). A mismatch produces a warning in the logs when the coordinator is built — on the first message of a session, or at startup with `WarmUpAtStartup = true` — and skips that handoff edge.
 
-**What a delegation returns.** The coordinator delegates by calling `route_to_specialist(request, specialist?)`, with only the specialist's part of the user's message in `request`: what one of its own tools does, it is told to do itself (BUG-306: in a live check the coordinator still did only the first request; see *Known issues* in the CHANGELOG). Inside, a small router agent (its own ~400-token prompt, no application tools) hands the request to exactly one specialist. The tool gives the coordinator what the specialists **said**, as plain text. Three other outcomes are reported explicitly, so the assistant never tells the user that something was forwarded when it was not:
+**What a delegation returns.** The coordinator delegates by calling `route_to_specialist(request, specialist?)`, with only the specialist's part of the user's message in `request`: what one of its own tools does, it is told to do itself (BUG-306). Inside, a small router agent (its own ~400-token prompt, no application tools) hands the request to exactly one specialist. The tool gives the coordinator what the specialists **said**, as plain text. Three other outcomes are reported explicitly, so the assistant never tells the user that something was forwarded when it was not:
 
 | Result starts with | Meaning | Log |
 |---|---|---|
@@ -2059,7 +2059,10 @@ MentorAgent automatically resolves each agent's **Agent Card** (`/.well-known/ag
 | `Name` | Display name used in the Handoff graph and in the coordinator's system prompt |
 | `Description` | Human-readable description of what this agent does. Injected into the coordinator's system prompt so the AI knows when to route to it |
 | `AgentCardUrl` | **Base URL** of the remote agent (e.g. `https://inventory.example.com`). The SDK automatically appends `/.well-known/agent-card.json` — do **NOT** include the path |
-| `Headers` | Optional custom HTTP headers (auth tokens, API keys, etc.) injected into all A2A requests to this agent |
+| `Headers` | Optional custom HTTP headers (auth tokens, API keys, etc.) injected into all A2A requests to this agent. Sent only to the scheme, host and port of `AgentCardUrl`, or to a host in `AllowedHosts`. Redirects are not followed. |
+| `AllowedHosts` | Other hosts the agent's card may announce for its interfaces: a host (`"a2a.example.com"`, any port) or a host and port (`"a2a.example.com:8443"`). Used over https only, plain http only on loopback. Empty by default: only the scheme, host and port of `AgentCardUrl` |
+
+**Where the headers go.** `Headers` are the application's credentials for the agent at `AgentCardUrl`. An interface the agent's card announces on another host, or over plain http away from loopback, is not used, and a warning names the agent and the host. Add the host to `AllowedHosts` if it is the agent's. A card address that redirects is reported with its target: set `AgentCardUrl` to that address. Redirects are never followed with the agent's headers (BUG-313).
 
 **Access control.** A remote agent has no per-agent role gate: any user of the host can reach it through `route_to_specialist`. To restrict it, authorise on the remote side — protect the peer's own `/a2a` endpoint and give its actions roles — or do not configure the agent on hosts whose users may not use it. (`RequiredRoles`, which was never enforced, was removed in 1.0.0-rc.13.)
 
@@ -2124,7 +2127,7 @@ Remote orchestrators can now discover this agent via `https://yourapp/.well-know
 
 > **A request that arrives over A2A is answered here — it is never passed on to another peer.** When a host is both a server and a consumer (`A2AServerEnabled` **and** `RemoteAgents`), a turn served through `/a2a` is *not* offered the host's remote agents: they are left out of its handoff workflow, its prompt and the `route_to_specialist` description, and a Debug line says so. The host's own specialists, declarative agents, teams and tools still serve it. This is what lets two deployments be each other's remote agent without passing one question back and forth forever (BUG-080, found live between two samples that do exactly that). Chaining A → B → C through a MentorAgent host is therefore not supported in 1.0 — point A at C directly.
 
-> **A request served over A2A answers from tools, or says it cannot.** The caller is a program: it cannot tell a looked-up figure from an invented one. So a turn served through `/a2a` is told to call the tool *first* and to state only what a tool returned in that turn. If it ends without calling any tool that returns data — a navigation, a UI action, a memory write and a skill do not count — the reply is discarded and the same request is put once more with a tool call **required**; if that attempt too returns no data and the classifier model judges that the reply states something about the application's records (a value, or that an entry does not exist or has no such value), the caller receives `NOT GROUNDED: …` instead. A reply that states no data — "this application cannot provide it", a policy read from a skill or your documents, even one with numbers in it — is returned as it is. Two attempts at most; the extra turn is paid only by requests answered without data (BUG-081, BUG-106). With Anthropic the second attempt asks for the call instead of requiring it: Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 refuse a required tool choice (`tool_choice: any`), so when the chat client, the strong one or the agent names `anthropic` as its provider, the notice asks for the tool call first (BUG-271). On 1.5.0, give the agent served over A2A a model that takes it: Claude Opus 5, Sonnet 5, Haiku 5.5 or Fable 5. A MentorAgent caller also sends the name *it* has for this application as message metadata (`mentoragent.addressedAs`), so "how many products does InventoryAgent have?" is understood as a question about *this* application; only a single-token name is accepted from the wire (BUG-081).
+> **A request served over A2A answers from tools, or says it cannot.** The caller is a program: it cannot tell a looked-up figure from an invented one. So a turn served through `/a2a` is told to call the tool *first* and to state only what a tool returned in that turn. If it ends without calling any tool that returns data — a navigation, a UI action, a memory write and a skill do not count — the classifier model is asked whether the reply states something about the application's records (a value, or that an entry does not exist or has no such value). A reply that states no data — "this application cannot provide it" or "cannot do that", a policy read from a skill or your documents, even one with numbers in it — is returned as it is. Otherwise, and whenever the verdict is not a clear no, the reply is discarded and the same request is put once more with a tool call **required**. The first request of that attempt declares only the tools that return data: delegations, teams and the application's actions and MCP tools, without those that ask for confirmation and, when the application declares which ones only read (`ReadOnly = true`, `IsReadOnlyAction`, an MCP tool's `readOnlyHint`), only those. After a tool result the attempt has the turn's tools again; on Path B (a pre-built `Agent`) the whole attempt keeps the narrower list. If that attempt too returns no data and the classifier judges that its reply states data, the caller receives `NOT GROUNDED: …` instead. A task from another agent is offered neither `navigate_to` nor the page's UI actions: nobody sees its page. Two attempts at most; a reply without data costs one classifier call, and the extra turn is paid only by requests answered without data that the classifier does not clear (BUG-081, BUG-106, BUG-312). With Anthropic the second attempt asks for the call instead of requiring it: Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 refuse a required tool choice (`tool_choice: any`), so when the chat client, the strong one or the agent names `anthropic` as its provider, the notice asks for the tool call first (BUG-271). On 1.5.0, give the agent served over A2A a model that takes it: Claude Opus 5, Sonnet 5, Haiku 5.5 or Fable 5. A MentorAgent caller also sends the name *it* has for this application as message metadata (`mentoragent.addressedAs`), so "how many products does InventoryAgent have?" is understood as a question about *this* application; only a single-token name is accepted from the wire (BUG-081).
 
 > ⚠️ **Set `A2AServerUrl`** when other A2A clients will call this agent. Set it to the full public URL of your A2A endpoint **including the path** (e.g. `http://localhost:5001/a2a`, or `…/agent` if you mapped it there): the card publishes it verbatim, so a base URL without the path sends callers to the wrong endpoint. Without it, the Agent Card's `SupportedInterfaces` contains only the mapped relative path (`/a2a`). A MentorAgent consumer resolves that against the card's base URL and still works. A client that builds the endpoint with `new Uri(url)`, as the A2A SDK's client factory does, fails with `UriFormatException`.
 >
@@ -2645,6 +2648,7 @@ MentorAgent registers its core services as **Scoped**, which behaves differently
 | **Blazor Web App — WebAssembly** | ✅ | Via `Novior.MentorAgent.Server` (server project) + `Novior.MentorAgent.Blazor` (client project). Option A of *Auto* works too once the server project adds Server interactivity (see below). |
 | **Blazor WASM Standalone** | ✅ | Via `Novior.MentorAgent.Server` (API backend) + `Novior.MentorAgent.Blazor` (WASM project). |
 | **Blazor Hybrid (MAUI)** | ✅ | `Novior.MentorAgent` alone, on Android and Windows (iOS and Mac Catalyst not checked). The template needs the widget's static assets in `index.html`; setup in four steps in [Blazor Hybrid (MAUI)](#-blazor-hybrid-maui). |
+| **Blazor Hybrid (WPF, Windows Forms)** | ✅ | `Novior.MentorAgent` alone, in the window's `BlazorWebView`, with no generic host; setup in [Blazor Hybrid (WPF and Windows Forms)](#-blazor-hybrid-wpf-and-windows-forms). |
 | **React / Vue / Angular / mobile** | ✅ | Via `Novior.MentorAgent.Server` — connect using SignalR or SSE. |
 
 ---
@@ -2742,7 +2746,7 @@ builder.Services.AddMentorAgentBlazor(options =>
 ```
 
 > ⚠️ **Three WASM-only setup steps** not required in Blazor Server:
-> 1. **CSS/JS links** — in a standalone WASM app the static `index.html` is served before the .NET runtime starts, so the widget cannot inject its own assets. A Blazor Web App has no `index.html`: prerendered, the widget writes the tags itself; without prerendering they go in `App.razor`. Where you add them, add `<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.8.0" rel="stylesheet" />` and `<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.8.0"></script>` manually — **set the `?v=` to the version of the package you install and change it on every upgrade**, because nothing fingerprints these two and a cached older `MentorAgent.js` silently costs you the onboarding tour and streaming voice.
+> 1. **CSS/JS links** — in a standalone WASM app the static `index.html` is served before the .NET runtime starts, so the widget cannot inject its own assets. A Blazor Web App has no `index.html`: prerendered, the widget writes the tags itself; without prerendering they go in `App.razor`. Where you add them, add `<link href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css?v=1.9.0" rel="stylesheet" />` and `<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js?v=1.9.0"></script>` manually — **set the `?v=` to the version of the package you install and change it on every upgrade**, because nothing fingerprints these two and a cached older `MentorAgent.js` silently costs you the onboarding tour and streaming voice.
 > 2. **CORS + absolute `HubUrl`** when the WASM app and the server are on different origins (different ports). Confirmations and Stop (`POST /mentor/approve`, `/mentor/cancel`) then go to the hub's origin with the `AccessTokenProvider` token, through the `HttpClient` the client registers (step 3). See the [Novior.MentorAgent.Server](https://www.nuget.org/packages/Novior.MentorAgent.Server) and [Novior.MentorAgent.Blazor](https://www.nuget.org/packages/Novior.MentorAgent.Blazor) READMEs.
 > 3. **An `HttpClient` in the client project** — the widget sends Stop and confirmations through it, and `AddMentorAgentBlazor()` does not register one. The standalone WebAssembly template does; the client project of a Blazor Web App does not, and without it the WebAssembly runtime does not start (`CannotResolveService … HttpClient`). Add `builder.Services.AddScoped(sp => new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });` to its `Program.cs`, as in the snippet above.
 
@@ -2773,7 +2777,7 @@ with `NU1605`: `Microsoft.Extensions.Hosting` came in with the same server depen
 
 ```xml
 <!-- in the <ItemGroup> the MAUI template generated -->
-<PackageReference Include="Novior.MentorAgent" Version="1.8.0" />
+<PackageReference Include="Novior.MentorAgent" Version="1.9.0" />
 ```
 
 **2 · Reference the widget's static assets.** A MAUI app serves `wwwroot/index.html` itself, and the
@@ -2841,10 +2845,11 @@ builder.Services.AddMentorAgent(options =>
 ```
 
 > **What is different on Hybrid, and is not a bug.**
-> * **`RequiredRoles` fails closed for everyone.** The gate reads an ASP.NET Core `ClaimsPrincipal`
->   and a desktop app has none, so a role-gated action is not offered to the model, and a call to it is
->   refused rather than run unchecked. If your
->   app signs users in itself, bridge your own principal before relying on the gate.
+> * **`RequiredRoles` fails closed unless the app says who the user is.** The gate reads the user from the
+>   app's `AuthenticationStateProvider`, and the template registers none, so a role-gated action is not offered
+>   to the model, and a call to it is refused rather than run unchecked. An app that knows who signs in
+>   registers its own, as in *Who the user is* under
+>   [Blazor Hybrid (WPF and Windows Forms)](#-blazor-hybrid-wpf-and-windows-forms).
 > * **Memory is per app run unless you say otherwise.** There is no principal, so the memory key
 >   comes from `AnonymousIdentity`. The default, `PerSession`, gives every app run a new key, so facts
 >   saved today are not recalled tomorrow. Set `options.AnonymousIdentity = MentorAnonymousIdentity.Shared`
@@ -2855,6 +2860,115 @@ builder.Services.AddMentorAgent(options =>
 > * **The dashboard and the MCP/A2A *server* endpoints need a web host** and are not available —
 >   they are in `Novior.MentorAgent.Server`, which a MAUI app does not reference. MCP and A2A *clients*
 >   (`McpServers`, `RemoteAgents`) work normally.
+
+### ✅ Blazor Hybrid (WPF and Windows Forms)
+
+A WPF or Windows Forms window shows the widget in a `BlazorWebView`, as a MAUI app does: `<ChatWidget />` takes no
+`@rendermode`, and `Novior.MentorAgent` runs in the window's process. The window builds a plain `ServiceCollection`,
+with no generic host, and `AddMentorAgent()` needs nothing more. What a window does not have is at the end of this
+section.
+
+**1 · Add the packages.** The web view's package for your kind of window, and the assistant:
+
+```xml
+<PackageReference Include="Microsoft.AspNetCore.Components.WebView.Wpf" Version="10.0.130" />
+<!-- Windows Forms: Microsoft.AspNetCore.Components.WebView.WindowsForms -->
+<PackageReference Include="Novior.MentorAgent" Version="1.9.0" />
+```
+
+In a WPF app, target a Windows 10 SDK version, for example `net10.0-windows10.0.19041.0`, not plain
+`net10.0-windows`: the WPF control of `Microsoft.Web.WebView2` 1.0.4314 and later loads `Microsoft.Windows.SDK.NET`
+when the window opens, and without it the window closes with a `FileNotFoundException`. A Windows Forms app works
+with `net10.0-windows`.
+
+**2 · Reference the widget's static assets** in the web view's host page, as on MAUI:
+
+```html
+<!-- wwwroot/index.html -->
+<link rel="stylesheet" href="_content/Novior.MentorAgent.Abstractions/css/MentorAgent.css" />
+...
+<script src="_framework/blazor.webview.js"></script>
+<script src="_content/Novior.MentorAgent.Abstractions/js/MentorAgent.js"></script>
+```
+
+**3 · Register on the window's container**, and put `<ChatWidget />` in the layout of the web view's components:
+
+```csharp
+// MainWindow.xaml.cs, in the constructor; in Windows Forms, the form's constructor
+var services = new ServiceCollection();
+services.AddWpfBlazorWebView();          // Windows Forms: services.AddWindowsFormsBlazorWebView();
+services.AddMentorAgent(options =>
+{
+    options.AppName = "My App";
+    options.ChatClient = azure.GetChatClient("gpt-4.1").AsIChatClient();
+    options.ScanAssemblies = [typeof(MainWindow).Assembly];
+});
+Resources.Add("services", services.BuildServiceProvider());   // the BlazorWebView's Services
+```
+
+There is no configuration of the app either: read the endpoint and the key yourself, for example from an
+`appsettings.json` next to the program and, in development, from user secrets, as in step 3 on MAUI. A relative
+`SkillsFolder` is read from the application's folder. `navigate_to` waits for `SignalReady()` on a page with
+`HasUIActions`, as on MAUI.
+
+**Who the user is.** A window has no HTTP request and no ASP.NET Core principal. MentorAgent reads the user from the
+app's `AuthenticationStateProvider` on every message: the roles of `RequiredRoles` are its `ClaimTypes.Role` claims,
+and a sign-in or a sign-out counts from the next message. Without one, every role-gated action stays closed. From
+the Windows account:
+
+```csharp
+public sealed class WindowsUser : AuthenticationStateProvider
+{
+    private ClaimsPrincipal _user = new(new ClaimsIdentity());
+
+    public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
+        Task.FromResult(new AuthenticationState(_user));
+
+    public void SignIn(params string[] roles)
+    {
+        using var windows = WindowsIdentity.GetCurrent();
+        var claims = new List<Claim> { new(ClaimTypes.Name, windows.Name) };
+        claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
+        _user = new ClaimsPrincipal(new ClaimsIdentity(claims, "Windows", ClaimTypes.Name, ClaimTypes.Role));
+        NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+    }
+}
+
+// on the window's container, before BuildServiceProvider()
+var user = new WindowsUser();
+user.SignIn("Manager");
+services.AddSingleton<AuthenticationStateProvider>(user);
+```
+
+The memory is kept under the user's key: with no `NameIdentifier` claim it is the account name, the same from one
+run to the next. The built-in store is in memory: register an `IMentorMemoryStore` of yours to keep facts after the
+window closes.
+
+**Hosted services.** A window has no generic host, so nothing starts the hosted services, the library's or another
+package's: the start-up warm-up (`WarmUpAtStartup`) does not run, and a custom `IMentorMetricsStore` is not read when
+the window opens or written every `MetricsPersistenceInterval` and when it closes. If you use either, or another
+package that registers hosted services, start them yourself after building the provider and stop them when the window
+closes:
+
+```csharp
+var provider = services.BuildServiceProvider();
+var hosted = provider.GetServices<IHostedService>().ToList();
+foreach (var service in hosted)
+    await service.StartAsync(CancellationToken.None);
+
+// When the window closes:
+for (var i = hosted.Count - 1; i >= 0; i--)
+    await hosted[i].StopAsync(CancellationToken.None);
+await provider.DisposeAsync();
+```
+
+Without a host lifetime the warm-up starts at once, in the background: it doesn't delay the window. You need this if
+the app sets `WarmUpAtStartup`, registers an `IMentorMetricsStore`, or uses another package that registers hosted
+services: without the start such a package may not work, and the rules it adds to the assistant may not apply.
+Otherwise starting them changes nothing.
+
+**The dashboard and the MCP/A2A *server* endpoints need a web host**, as on MAUI. MCP and A2A *clients*
+(`McpServers`, `RemoteAgents`) work normally.
 
 ---
 
@@ -2948,7 +3062,7 @@ public async Task<bool> ApproveBudgetAsync(int requestId) { ... }
 
 Roles are verified with `IsInRole` on the current user: the caller of the hub, `/mentor/chat` or A2A (Novior.MentorAgent.Server), or in a Blazor circuit the user the host's `AuthenticationStateProvider` reports. For an action that also asks for confirmation, the roles are read before the banner and again after the user confirms, in either `HitlMode`: a role lost while the banner waits stops the action.
 
-**What the model is offered.** The coordinator's model is offered an action with `RequiredRoles` only in a turn whose user is signed in and holds one of its roles — the rule of the gate and of the MCP server — and the prompt counts only the actions the user may run. It is decided at the start of every turn, reading the user once and only when some action requires a role, so a user who signs in during the session, or another user of the same session, gets what their own roles allow. Without an `AuthenticationStateProvider`, or with one that does not answer, the action is left out. On Path A it is left out of every request of the turn; on Path B, of the tools handed to your agent. A turn that leaves an action out appends a notice to the instructions of each of its requests, because without the tool a model can still claim the action was done (see [Taking a tool away is only half the job](#taking-a-tool-away-is-only-half-the-job)). The notice names no action and no role. It tells the model that every tool it was given in the request is available to this user, to be called when the user asks for what it does, and that other actions of the application are not available on this turn: they are not among its tools and will not become so. Only for a request none of its tools can do is the model to answer, in one sentence, that it cannot do it here, and it is never to write that an action was done unless a tool it called returned that it was. It is also told not to offer such an action or ask whether to do it, that a reply to an earlier message — a yes, a choice, a value — does not make it available, and never to call another of its tools in its place. The notice is written in the language of the turn, under an English heading (BUG-224). Told only that some actions were missing, a model refused one it had. The notice adds that signing in may make it available only when nobody is signed in and an action was left out for its roles (not only by a policy), the application registers an `AuthenticationStateProvider`, and the turn has a person who can sign in: the widget, the hub or `/mentor/chat`, not a task from another agent. Even then the model is told to say it only for a request none of its tools can do, never after a tool it called refused or stopped it. It travels in the instructions, never as a message — under `UseServiceManagedHistory` a message is stored and would follow the user into later turns — and on Path B it comes after your agent's own instructions and the context providers'. A turn that leaves nothing out sends the instructions unchanged, so the cached prefix of the prompt stays the same. So a user without the role, or not signed in, is not told which actions are left out or which role one needs: the model does not know them, and answers that it cannot do it here. A call it makes anyway — to an action from an earlier turn, or one it made up — is still refused by the gate. An [`IMentorActionPolicy`](#deciding-before-an-action-runs--imentoractionpolicy) leaves an action out the same way, whether or not it requires a role: one its `IsAllowedAsync` does not allow at `Offer` is not offered nor counted, with the same notice, and a call to it is refused (`Denied`, `not-authorized`). The agents under the coordinator — specialists, team members and the agents of an `IMentorAgentSource` — follow the same rule for roles: each is offered only the tools the turn's user may run, from the same reading of the user, in `Blocking` and in `Native` mode; a team member's instructions list only those tools, and a request that leaves one out ends with the same notice. An agent that holds no tool with `RequiredRoles` sends its requests as before. A policy does not leave their tools out: the gate asks it at every call.
+**What the model is offered.** The coordinator's model is offered an action with `RequiredRoles` only in a turn whose user is signed in and holds one of its roles — the rule of the gate and of the MCP server — and the prompt counts only the actions the user may run. It is decided at the start of every turn, reading the user once and only when some action requires a role, so a user who signs in during the session, or another user of the same session, gets what their own roles allow. Without an `AuthenticationStateProvider`, or with one that does not answer, the action is left out. On Path A it is left out of every request of the turn; on Path B, of the tools handed to your agent. A turn that leaves an action out appends a notice to the instructions of each of its requests, because without the tool a model can still claim the action was done (see [Taking a tool away is only half the job](#taking-a-tool-away-is-only-half-the-job)). The notice names no action and no role. It tells the model that every tool it was given in the request is available to this user, to be called when the user asks for what it does — in a message that asks for more than one thing, for every part one of its tools does, also after a read or a delegation — and that other actions of the application are not available on this turn: they are not among its tools and will not become so. Only for a part of the request none of its tools can do is the model to answer, in one sentence, that it cannot do it here, and it is never to write that an action was done unless a tool it called returned that it was. It is also told not to offer such an action or ask whether to do it, that a reply to an earlier message — a yes, a choice, a value — does not make it available, and never to call another of its tools in its place. The notice is written in the language of the turn, under an English heading (BUG-224). Told only that some actions were missing, a model refused one it had; told what was missing before what it could do, it still refused the second request of a message, though it had the tool for it (BUG-306), so what it can do comes first. The notice adds that signing in may make it available only when nobody is signed in and an action was left out for its roles (not only by a policy), the application registers an `AuthenticationStateProvider`, and the turn has a person who can sign in: the widget, the hub or `/mentor/chat`, not a task from another agent. Even then the model is told to say it only for a request none of its tools can do, never after a tool it called refused or stopped it. It travels in the instructions, never as a message — under `UseServiceManagedHistory` a message is stored and would follow the user into later turns — and on Path B it comes after your agent's own instructions and the context providers'. A turn that leaves nothing out sends the instructions unchanged, so the cached prefix of the prompt stays the same. So a user without the role, or not signed in, is not told which actions are left out or which role one needs: the model does not know them, and answers that it cannot do it here. A call it makes anyway — to an action from an earlier turn, or one it made up — is still refused by the gate. An [`IMentorActionPolicy`](#deciding-before-an-action-runs--imentoractionpolicy) leaves an action out the same way, whether or not it requires a role: one its `IsAllowedAsync` does not allow at `Offer` is not offered nor counted, with the same notice, and a call to it is refused (`Denied`, `not-authorized`). The agents under the coordinator — specialists, team members and the agents of an `IMentorAgentSource` — follow the same rule for roles: each is offered only the tools the turn's user may run, from the same reading of the user, in `Blocking` and in `Native` mode; a team member's instructions list only those tools, and a request that leaves one out ends with the same notice. An agent that holds no tool with `RequiredRoles` sends its requests as before. A policy does not leave their tools out: the gate asks it at every call.
 
 **Roles from Windows and Active Directory groups.** `RequiredRoles` takes whatever `IsInRole` accepts for your sign-in, so a group works once the authentication makes it a role:
 
@@ -3726,7 +3840,7 @@ the application you are running in the Edge or Chrome already installed, headles
 `mentor-ui-manifest.json`, which the next build embeds. Reference it in Debug only, and register it under `#if DEBUG`:
 
 ```xml
-<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.8.0" Condition="'$(Configuration)' == 'Debug'" />
+<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.9.0" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
 ```csharp
@@ -4029,7 +4143,7 @@ public sealed class CostObserver(ILogger<CostObserver> logger) : IMentorActionOb
 
 | Property | What it holds |
 |---|---|
-| `Purpose` | `Reply`: a round trip of an agent's reply, tool calls included. The other values are MentorAgent's own calls around a reply: `SafetyCheck` (`EnableSafetyCheck`, which also asks the question of the scope when it has one), `RefusalCheck` (`RefuseOutOfScope` without it), `OutputSafetyCheck` (`EnableOutputSafetyCheck`), `ScopeCheck` (`HostedToolDomainCheck`), `RequestCheck` (`RequireActionForChangeRequests`), `AnnouncedActionCheck` (`CheckAnnouncedActions`), `GroundingCheck` (a reply to another agent over A2A), `MemoryExtraction` (`MemoryAutoCapture`), `RoutingCheck` (`RoutingStrategy` `Classifier` or `Cascade`) and `WarmUp` (`WarmUpChatModel`, when the application starts) |
+| `Purpose` | `Reply`: a round trip of an agent's reply, tool calls included. The other values are MentorAgent's own calls around a reply: `SafetyCheck` (`EnableSafetyCheck`, which also asks the question of the scope when it has one), `RefusalCheck` (`RefuseOutOfScope` without it), `OutputSafetyCheck` (`EnableOutputSafetyCheck`), `ScopeCheck` (`HostedToolDomainCheck`), `RequestCheck` (`RequireActionForChangeRequests`), `AnnouncedActionCheck` (`CheckAnnouncedActions`), `GroundingCheck` (a reply to another agent over A2A), `MemoryExtraction` (`MemoryAutoCapture`), `RoutingCheck` (`RoutingStrategy` `Classifier` or `Cascade`), `WarmUp` (`WarmUpChatModel`, when the application starts), and `Other` (`IMentorStructured`, and the onboarding tour it writes, from 1.9.0) |
 | `Outcome` | `Completed`, `Failed`, or `Cancelled` (Stop, a limit of time, a reader that stopped reading). A call stopped before its first update was not served, and is not one |
 | `AgentKind`, `AgentName` | The agent that made the call, with its name: the `Coordinator`, the `Router` of the handoff, a `Specialist`, a `TeamMember` (its role), or an agent of an `IMentorAgentSource` (`AgentSource`). On Path A the coordinator and the router are both named `main_coordinator`: the kind tells them apart. `Router` (from 1.5.0) comes only on a delegated turn, when `route_to_specialist` hands the request to the router, which picks the specialist; it has no tools of the application, so a decision never names it, only its calls do. Both `null` for MentorAgent's own calls, every `Purpose` but `Reply`: they are no agent's |
 | `SessionId`, `TurnId`, `Surface`, `User`, `TenantId` | The same as on the decisions of the turn |
@@ -4047,8 +4161,8 @@ turn back together.
 
 **What an observer of the calls sees from 1.5.0.** The checks MentorAgent makes on its own come too, each with its
 `Purpose` and no agent, in the turn they served: a cost per user counts them with the replies, a cost per agent
-leaves them out, or shows them on a line of their own. `WarmUp` is the one call outside any turn: no `SessionId`, no
-`TurnId`, no `User`, no `TenantId`, once per client each time the application starts.
+leaves them out, or shows them on a line of their own. `WarmUp` and `Other` are the calls outside any turn: no
+`SessionId`, no `TurnId`, no `User`, no `TenantId`; `WarmUp` once per client each time the application starts.
 
 **UI actions are in the record** from 1.4.0: on Path A under their own names, with their description as the text;
 on Path B under their own names too from 1.6.0, with `Kind` `UI` (up to 1.5.0 as calls to `invoke_ui_action`,
@@ -4338,7 +4452,7 @@ Core tools (navigation, memory, routing, teams, skills, UI actions) are **always
 
 **The answer to the assistant's own question carries the previous selection.** "Sì, procedi" or the reason the assistant asked for match no action ("Sì, procedi" scores 0.29 against `cancel_order`), so that message used to arrive with none of the actions the question was about: the model, with no tool, could only say it could not — or claim it had (OSS-01). On a message that matches nothing, the actions the previous message selected travel again: one message back only, never what was itself carried, and a confirmation-gated action still never alone. A new or restored conversation carries nothing.
 
-**Answering questions about your records from a read (opt-in).** Even with the right read action on the turn, the model can answer *"I can't see the price — shall I look it up?"*, or write "price not available" without calling the action that would have told it. Stronger wording in the prompt only traded that for invented figures (BUG-106, measured). `RequireLookupForRecordQuestions` makes it structural: when a classifier model says a message asks for a value of your records, the first model call **must** call one of the actions you declared read-only, or hand the request to a specialist or a team. With semantic tool filtering it is one of those the filter selected for that message — the one that cleared the threshold, the companions of a gated match, or the zero-match fallback. The option does not need the filter (BUG-222): without it (`EnableToolFiltering` off, or no `EmbeddingGenerator`) it is any declared read the user may run — one that needs no role and no confirmation — since no ranking chooses among them, and the turn's later calls have every tool again. Nothing that writes, navigates or loads a skill can satisfy it, and the reply is written from what the read returned.
+**Answering questions about your records from a read (opt-in).** Even with the right read action on the turn, the model can answer *"I can't see the price — shall I look it up?"*, or write "price not available" without calling the action that would have told it. Stronger wording in the prompt only traded that for invented figures (BUG-106, measured). `RequireLookupForRecordQuestions` makes it structural: when a classifier model says a message asks for a value of your records, the first model call **must** call one of the actions you declared read-only, or hand the request to a specialist or a team. With semantic tool filtering it is one of those the filter selected for that message — the one that cleared the threshold, the companions of a gated match, or the zero-match fallback. The option does not need the filter (BUG-222): without it (`EnableToolFiltering` off, or no `EmbeddingGenerator`) it is any declared read the user may run — one that needs no role and no confirmation — since no ranking chooses among them, and the turn's later calls have every tool again. Nothing that writes, navigates or loads a skill can satisfy it, and the reply is written from what the read returned. The request that must read also names the application's actions, not its reads, that the turn's later calls have, never one the user may not run, and tells the model to call one only for what the user asked for: without them in sight, the model planned a message that also asked for one of them as if it had none (BUG-306).
 
 ```csharp
 options.RequireLookupForRecordQuestions = true;   // with or without EnableToolFiltering
@@ -4514,7 +4628,7 @@ who asked goes to the [action observers](#auditing-the-gates-decisions--imentora
 |---|---|
 | `gen_ai.agent.name` | The agent's name, the `AgentName` of the call's `MentorModelCall` |
 | `mentoragent.agent.kind` | `coordinator`, `router`, `specialist`, `team_member` or `agent_source`: on Path A the coordinator and the router are both `main_coordinator`. Absent on MentorAgent's own calls, which are no agent's |
-| `mentoragent.model.purpose` | `reply`: a round trip of an agent's reply, tool calls included. MentorAgent's own calls: `safety_check`, `refusal_check`, `output_safety_check`, `scope_check`, `request_check`, `announced_action_check`, `grounding_check`, `memory_extraction`, `routing_check`, `warm_up`, as the `Purpose` of their `MentorModelCall`. Only on MentorAgent's spans: a client you trace yourself keeps its span as it is |
+| `mentoragent.model.purpose` | `reply`: a round trip of an agent's reply, tool calls included. MentorAgent's own calls: `safety_check`, `refusal_check`, `output_safety_check`, `scope_check`, `request_check`, `announced_action_check`, `grounding_check`, `memory_extraction`, `routing_check`, `warm_up`, `other` (from 1.9.0), as the `Purpose` of their `MentorModelCall`. Only on MentorAgent's spans: a client you trace yourself keeps its span as it is |
 
 Checked from 1.6.0: with Anthropic's and Google's clients too, these spans carry the provider, the model asked for,
 the tokens and the caller. The provider is the one the client writes in its `ChatClientMetadata`, in

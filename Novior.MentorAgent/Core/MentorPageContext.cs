@@ -221,6 +221,36 @@ internal sealed class MentorPageContext(MentorPageActionTrace? trace = null) : I
         get { lock (_lock) return (_fromClient, _clientPath); }
     }
 
+    /// <summary>
+    /// Story 1790 — the rule of a front end's tool that the turn does not offer, because a tool it already offers has
+    /// its name: an action of the application, one of MentorAgent's own such as <c>navigate_to</c>, an MCP tool.
+    /// </summary>
+    internal const string FrontEndNameTaken = "agui.tool-name-taken";
+
+    private bool _frontEnd;
+
+    /// <summary>
+    /// Story 1790 — this context is the page of an AG-UI run whose actions are the tools a front end declared, read again
+    /// at every run. The page runs in the client, as on the hub (BUG-276): <c>navigate_to</c>, and an action that opens
+    /// another page, take its actions back, and the client's next run brings those of the page it shows.
+    /// </summary>
+    internal void ShownByFrontEnd()
+    {
+        lock (_lock) { _fromClient = true; _clientPath = null; _frontEnd = true; }
+    }
+
+    /// <summary>Story 1790 — whether the actions here are a front end's tools (<see cref="ShownByFrontEnd"/>).</summary>
+    internal bool FromFrontEnd
+    {
+        get { lock (_lock) return _frontEnd; }
+    }
+
+    /// <summary>
+    /// Story 1790 — writes down in the trace of the pages that <paramref name="rule"/> left the action
+    /// <paramref name="actionName"/> of the page now shown out. True only when the rejection is new, so that it is said once.
+    /// </summary>
+    internal bool Reject(string actionName, string rule) => trace?.Reject(PageName, actionName, rule) ?? false;
+
     public IMentorPageContext SignalReady()
     {
         // Capture reference inside the lock so we signal the right TCS even

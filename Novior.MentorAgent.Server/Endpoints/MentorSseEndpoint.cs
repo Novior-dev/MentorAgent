@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Novior.MentorAgent.Core;
 using Microsoft.AspNetCore.Http;
@@ -223,11 +224,22 @@ public static class MentorSseEndpoint
         // The action is withheld until a human decides. Answer it with
         // POST /mentor/approve?actionId=…&approved=true|false, which is transport-agnostic and
         // shares the singleton approval store — the same route the WASM widget uses.
+        //
+        // BUG-314 — who is asked is recorded before the frame tells them. The endpoint has only an action id to go on:
+        // without an owner on record it checked nobody, and anyone with the id answered, signed in as somebody else or
+        // not at all. The principal of this request is the owner, checked as a hub connection's is. It is forgotten when
+        // the request ends: the request holds its turn, so by then no wait is left to answer.
+        var owners = ctx.RequestServices.GetRequiredService<Hubs.MentorApprovalOwners>();
+        var raised = new ConcurrentQueue<Guid>();
         Action<ConfirmationRequest> onConfirmation = req =>
+        {
+            owners.RecordSse(req.ActionId, ctx.User);
+            raised.Enqueue(req.ActionId);
             Emit("confirmationRequired",
                  $",\"actionId\":{JsonSerializer.Serialize(req.ActionId.ToString())}" +
                  $",\"tool\":{JsonSerializer.Serialize(req.ToolName)}" +
                  $",\"message\":{JsonSerializer.Serialize(req.Message)}");
+        };
 
         // Story 1850 — a turn refused before the model says why, as a code, beside the text: "assistant.off".
         var turnContext = ctx.RequestServices.GetService<MentorTurnContext>();
@@ -289,6 +301,10 @@ public static class MentorSseEndpoint
             state.OnAgentAnswering       -= onAnswering;
 
             frames.Writer.TryComplete();
+
+            // BUG-314 — the turn has ended, and every wait of it: nothing is left for its owners to answer.
+            while (raised.TryDequeue(out var actionId))
+                owners.ForgetSse(actionId);
         }
     }
 

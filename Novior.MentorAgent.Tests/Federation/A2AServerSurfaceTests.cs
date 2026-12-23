@@ -5,7 +5,9 @@ using Novior.MentorAgent.Attributes;
 using Novior.MentorAgent.Tests.Harness;
 using Novior.MentorAgent.Extensions;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Novior.MentorAgent.Tests.App;
 using Xunit;
 
 namespace Novior.MentorAgent.Tests.Federation;
@@ -313,6 +315,7 @@ public sealed class A2AServerSurfaceTests
         // cannot tell "2" from "6". What IS observable is structural: no tool ran in the turn.
         await using var app = await A2AHostAsync();
         app.Chat.Say("Ecco il totale: **6**.")                       // first attempt: no tool, a figure
+                .Say("DATA")                                         // the judge, asked first (BUG-312): a record value
                 .CallTool("count_open_orders").Say("Sono 3.");       // second attempt: the tool, then the answer
 
         var answer = await AskOverA2AAsync(app, "quanti ordini aperti?");
@@ -326,6 +329,9 @@ public sealed class A2AServerSurfaceTests
         attempts[1].ToolMode.Should().Be(Microsoft.Extensions.AI.ChatToolMode.RequireAny,
             "telling the model was not enough 2 times in 10 on the package-built ApiServer: the second attempt cannot be tool-less by choice");
         app.Logs.Records.Should().ContainSingle(r => r.Message.Contains("written without calling any tool"));
+        var judge = app.Chat.Calls[1];
+        judge.ToolNames.Should().BeEmpty("BUG-312: before the second attempt a model is asked whether the reply states a record value");
+        judge.Messages[^1].Text.Should().Contain("quanti ordini aperti?").And.Contain("Ecco il totale: **6**.");
     }
 
     // ── BUG-311 · a greeting over A2A must not erase the caller's memory ──────────
@@ -351,6 +357,7 @@ public sealed class A2AServerSurfaceTests
 
         // A model required to call a tool, with nothing that fits a greeting, takes the one with no argument.
         app.Chat.Say("Ciao! Come posso aiutarti?")
+                .Say("DATA")   // a judge that says the greeting states a record value: the second attempt runs, as up to 1.8.0
                 .Respond((_, options) => ToolCall(
                     (options?.Tools ?? []).Any(t => t.Name == "forget_all") ? "forget_all" : "count_open_orders"))
                 .Say("Ciao! Come posso aiutarti?")
@@ -378,7 +385,7 @@ public sealed class A2AServerSurfaceTests
         // Fable 5.1 and 5.2 and Mythos 5.1 and 5.2 answer it with 400: the second attempt failed, and so did the task.
         await using var app = await A2AHostAsync();
         app.Chat.ProviderName = "anthropic";   // what the Anthropic package's client names in its ChatClientMetadata
-        app.Chat.Say("Ecco il totale: **6**.")
+        app.Chat.Say("Ecco il totale: **6**.").Say("DATA")
                 .CallTool("count_open_orders").Say("Sono 3.");
 
         var answer = await AskOverA2AAsync(app, "quanti ordini aperti?");
@@ -400,7 +407,7 @@ public sealed class A2AServerSurfaceTests
     {
         await using var app = await A2AHostAsync();
         app.Chat.ProviderName = provider;
-        app.Chat.Say("Ecco il totale: **6**.")
+        app.Chat.Say("Ecco il totale: **6**.").Say("DATA")
                 .CallTool("count_open_orders").Say("Sono 3.");
 
         await AskOverA2AAsync(app, "quanti ordini aperti?");
@@ -433,7 +440,9 @@ public sealed class A2AServerSurfaceTests
         // BUG-106: every function call counted as grounding, so a turn that only navigated — or wrote
         // to memory — skipped the retry and the judge, and an invented price reached the caller.
         await using var app = await A2AHostAsync();
+        // Since BUG-312 a task from another agent is not offered navigate_to; a model that calls it anyway still grounds nothing.
         app.Chat.CallTool("navigate_to", new { url = "/orders" }).Say("Costa 1.999 €.")    // first attempt
+                .Say("DATA")                                                               // the judge, first
                 .CallTool("navigate_to", new { url = "/orders" }).Say("Costa 1.999 €.")    // second attempt
                 .Say("DATA");                                                               // the judge
 
@@ -567,6 +576,7 @@ public sealed class A2AServerSurfaceTests
         // report the price" — false — went to the caller. A skill returns instructions, not records.
         await using var app = await A2AHostWithSkillsAsync();
         app.Chat.CallTool("load_skill", new { skillName = "expense-report" }).Say(firstReply)
+                .Say("DATA")                                                 // the judge, first
                 .CallTool("count_open_orders").Say("Sono 3.");               // the retry reaches for data
 
         var answer = await AskOverA2AAsync(app, "quanto costa il Dell XPS 15?");
@@ -576,19 +586,20 @@ public sealed class A2AServerSurfaceTests
     }
 
     [Fact]
-    public async Task A_policy_from_a_skill_is_given_twice_and_returned()
+    public async Task A_policy_from_a_skill_is_returned_after_the_first_attempt()
     {
-        // The control, as BUG-081 designed it: a request that needs no data simply gets the same answer
-        // twice, and the judge lets a policy through after the second attempt.
+        // The control. As BUG-081 designed it, a request that needs no data got the same answer twice, and the judge let
+        // a policy through after the second attempt. Since BUG-312 the judge is asked first, and a reply that states no
+        // record value is returned as it is.
         await using var app = await A2AHostWithSkillsAsync();
         app.Chat.CallTool("load_skill", new { skillName = "expense-report" }).Say("I pasti hanno un limite di 50 €.")
-                .CallTool("load_skill", new { skillName = "expense-report" }).Say("I pasti hanno un limite di 50 €.")
                 .Say("NONE")
-                .Say("A THIRD ATTEMPT — must never be asked for");
+                .Say("A SECOND ATTEMPT — must never be asked for");
 
         var answer = await AskOverA2AAsync(app, "qual è il limite per i pasti?");
 
         answer.Should().Be("I pasti hanno un limite di 50 €.");
+        app.Chat.Calls.Count(c => c.ToolNames.Count > 0).Should().Be(2, "the skill's call and the reply: one attempt");
 
         // Measured on Azure gpt-4.1: without these two clauses the judge withheld this very reply (a policy
         // with a number, 0/3) and let "the catalogue does not list the price" through (0/3). Pinned so that
@@ -616,7 +627,9 @@ public sealed class A2AServerSurfaceTests
     {
         // Bounded by construction: a request no tool can serve gets two attempts, not a loop.
         await using var app = await A2AHostAsync();
-        app.Chat.Say("Non posso fornirlo.").Say("Questa applicazione non può fornirlo.")
+        app.Chat.Say("Il fatturato del 2019 è di 1,2 milioni.")   // first attempt: no tool, a figure
+                .Say("DATA")                                     // the judge, first
+                .Say("Questa applicazione non può fornirlo.")    // second attempt
                 .Say("NONE")                                     // the judge: no record value stated
                 .Say("A THIRD ATTEMPT — must never be asked for");
 
@@ -634,7 +647,7 @@ public sealed class A2AServerSurfaceTests
         // attempt called nothing either, and "9 clienti Premium" (there are 2) was about to be
         // returned. Refusing is better than fabricating — and the caller is told which it is.
         await using var app = await A2AHostAsync();
-        app.Chat.Say("Sono **6**.").Say("In questo momento sono **9**.").Say("DATA");
+        app.Chat.Say("Sono **6**.").Say("DATA").Say("In questo momento sono **9**.").Say("DATA");
 
         var answer = await AskOverA2AAsync(app, "quanti clienti Premium ci sono?");
 
@@ -647,11 +660,153 @@ public sealed class A2AServerSurfaceTests
     [Fact]
     public async Task A_verdict_that_is_not_a_clear_no_withholds()
     {
-        // Fails closed: an answer nobody could check is not returned.
+        // Fails closed: an answer nobody could check is not returned. Before the second attempt (BUG-312), an unclear
+        // verdict puts the request once more.
         await using var app = await A2AHostAsync();
-        app.Chat.Say("Sono **6**.").Say("Sono **9**.").Say("I am not sure.");
+        app.Chat.Say("Sono **6**.").Say("I am not sure.").Say("Sono **9**.").Say("I am not sure.");
 
         (await AskOverA2AAsync(app, "quanti clienti Premium ci sono?")).Should().StartWith("NOT GROUNDED");
+    }
+
+    // ── BUG-312 · a reply that needs no tool, and what the second attempt is offered ──
+
+    [Fact]
+    public async Task A_reply_that_states_no_record_value_is_returned_without_a_second_attempt()
+    {
+        // Found live on 1.8.0: asked over A2A to delete the cancelled orders and to reset the demo data, actions the
+        // caller may not run, the model said so without a tool. The reply was put once more with a tool call required,
+        // and the model called one anyway: it navigated to a page, or read the orders and cancelled one.
+        await using var app = await A2AHostAsync();
+        app.Chat.Say("Questa applicazione non può eliminare gli ordini annullati.")
+                .Say("NONE")
+                .Say("A SECOND ATTEMPT — must never be asked for");
+
+        var answer = await AskOverA2AAsync(app, "Elimina gli ordini annullati.");
+
+        answer.Should().Be("Questa applicazione non può eliminare gli ordini annullati.");
+        app.Chat.Calls.Count(c => c.ToolNames.Count > 0).Should().Be(1, "one attempt");
+        app.Chat.Calls.Should().NotContain(c => c.ToolMode == Microsoft.Extensions.AI.ChatToolMode.RequireAny);
+        app.Chat.Calls[^1].Messages[^1].Text.Should().Contain("Elimina gli ordini annullati.")
+            .And.Contain("non può eliminare", "the judge reads the request and the reply");
+        app.Logs.Records.Should().NotContain(r => r.Message.Contains("written without calling any tool"));
+        app.Logs.Records.Should().ContainSingle(r => r.Message.Contains("returned as it is, without a second attempt"));
+    }
+
+    [Fact]
+    public async Task The_second_attempts_first_request_declares_only_the_tools_that_return_data()
+    {
+        await using var app = await A2AHostWithSkillsAsync();
+        app.Chat.Say("Sono **6**.")                                   // first attempt: no tool, a figure
+                .Say("DATA")                                          // the judge
+                .CallTool("count_open_orders").Say("Sono 3.");        // second attempt: a read, then the answer
+
+        var answer = await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        answer.Should().Be("Sono 3.");
+        var attempts = app.Chat.Calls.Where(c => c.ToolNames.Count > 0).ToList();
+        attempts[0].ToolNames.Should().Contain(["issue_refund", "mark_order_reviewed", "load_skill"], "the first attempt has every tool of the turn");
+        attempts[1].ToolMode.Should().Be(Microsoft.Extensions.AI.ChatToolMode.RequireAny);
+        attempts[1].ToolNames.Should().Contain(["count_open_orders", "route_to_specialist"],
+                "an action declared read-only returns data, and so does a delegation")
+            .And.NotContain(["issue_refund", "mark_order_reviewed", "load_skill"],
+                "a required call is never one that changes data, asks for confirmation, or reads a skill")
+            .And.NotContain("show_order_card",
+                "the application declares which actions only read, and this one, without a confirmation, is not among them");
+        attempts[2].ToolNames.Should().Contain("issue_refund",
+            "after the read the turn's tools are back: a change request can still call its action");
+        app.Logs.Records.Should().ContainSingle(r => r.Message.Contains("declares only the tools that return data"));
+    }
+
+    [Fact]
+    public async Task Without_declared_reads_the_second_attempt_leaves_out_the_actions_that_ask_for_confirmation()
+    {
+        // An application that declares none of its actions read-only: each one that is not confirmation-gated may read.
+        await using var app = await ServerAppFactory.CreateAsync(
+            configure: o =>
+            {
+                o.A2AServerEnabled = true;
+                o.A2AServerUrl = "http://localhost/a2a";
+                o.MemoryAutoCapture = false;
+                o.ScanAssemblies = [typeof(FactAttribute).Assembly];   // no [MentorAction] there
+                o.Actions.Add<TestOrderService>(nameof(TestOrderService.CountOpenOrders),
+                    a => a.Describe("Counts open orders").RequireConfirmation(false));
+                o.Actions.Add<TestOrderService>(nameof(TestOrderService.IssueRefundAsync),
+                    a => a.Describe("Issues a refund").RequireConfirmation());
+            },
+            configureApp: a => a.UseEndpoints(e => e.MapMentorAgentA2A()));
+        app.Chat.Say("Sono **6**.").Say("DATA").CallTool("count_open_orders").Say("Sono 3.");
+
+        await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        var attempts = app.Chat.Calls.Where(c => c.ToolNames.Count > 0).ToList();
+        attempts[0].ToolNames.Should().Contain(["count_open_orders", "issue_refund"]);
+        attempts[1].ToolNames.Should().Contain("count_open_orders").And.NotContain("issue_refund");
+    }
+
+    [Fact]
+    public async Task When_no_tool_returns_data_the_second_attempt_requires_none()
+    {
+        // Every action asks for confirmation: a required call could only be one that changes something.
+        await using var app = await ServerAppFactory.CreateAsync(
+            configure: o =>
+            {
+                o.A2AServerEnabled = true;
+                o.A2AServerUrl = "http://localhost/a2a";
+                o.MemoryAutoCapture = false;
+                o.ScanAssemblies = [typeof(FactAttribute).Assembly];   // no [MentorAction] there
+                o.Actions.Add<TestOrderService>(nameof(TestOrderService.IssueRefundAsync),
+                    a => a.Describe("Issues a refund").RequireConfirmation());
+            },
+            configureApp: a => a.UseEndpoints(e => e.MapMentorAgentA2A()));
+        app.Chat.Say("Sono **6**.").Say("DATA").Say("Questa applicazione non può fornirlo.").Say("NONE");
+
+        var answer = await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        answer.Should().Be("Questa applicazione non può fornirlo.");
+        var second = app.Chat.Calls[2];
+        second.ToolNames.Should().BeEmpty();
+        second.ToolMode.Should().NotBe(Microsoft.Extensions.AI.ChatToolMode.RequireAny);
+    }
+
+    [Fact]
+    public async Task A_task_from_another_agent_is_offered_no_navigation()
+    {
+        // Nobody sees a page change made for another agent's task: required to call a tool, the model navigated instead
+        // of saying that the application cannot do what was asked.
+        await using var app = await A2AHostAsync();
+        app.Chat.CallTool("count_open_orders").Say("Sono 3.");
+
+        await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        app.Chat.Calls.Where(c => c.ToolNames.Count > 0).Should().NotBeEmpty()
+            .And.OnlyContain(c => !c.ToolNames.Contains("navigate_to"));
+    }
+
+    [Fact]
+    public async Task On_path_B_a_task_from_another_agent_has_no_ui_action_and_its_second_attempt_only_tools_that_return_data()
+    {
+        // Path B: the host's agent gets the tools with the run options, and runs the whole attempt with them.
+        await using var app = await ServerAppFactory.CreateAsync(
+            configure: o =>
+            {
+                o.A2AServerEnabled = true;
+                o.A2AServerUrl = "http://localhost/a2a";
+                o.MemoryAutoCapture = false;
+                var chat = (Novior.MentorAgent.Tests.Fakes.FakeChatClient)o.ChatClient!;
+                o.ChatClient = null;
+                o.Agent = new ChatClientAgent(chat, instructions: "You are a test agent.");
+                o.ClassifierChatClient = chat;   // the judge
+            },
+            configureApp: a => a.UseEndpoints(e => e.MapMentorAgentA2A()));
+        app.Chat.Say("Sono **6**.").Say("DATA").CallTool("count_open_orders").Say("Sono 3.");
+
+        var answer = await AskOverA2AAsync(app, "quanti ordini aperti?");
+
+        answer.Should().Be("Sono 3.");
+        var attempts = app.Chat.Calls.Where(c => c.ToolNames.Count > 0).ToList();
+        attempts[0].ToolNames.Should().Contain("issue_refund").And.NotContain(["invoke_ui_action", "navigate_to"]);
+        attempts[1].ToolNames.Should().Contain("count_open_orders").And.NotContain("issue_refund");
+        attempts[2].ToolNames.Should().NotContain("issue_refund", "on Path B the whole second attempt keeps the narrower list");
     }
 
     [Fact]

@@ -55,7 +55,7 @@ public sealed class A2ARequestHandlerTests
     {
         var sdk = Substitute.For<IA2ARequestHandler, IAsyncDisposable>();
         var agent = new MentorAgentA2AHandler(Substitute.For<IServiceScopeFactory>(), NullLogger<MentorAgentA2AHandler>.Instance);
-        var wrapper = new MentorA2ARequestHandler(sdk, agent);
+        var wrapper = new MentorA2ARequestHandler(sdk, agent, Substitute.For<ITaskStore>(), httpUser: null);
 
         // From A2A 1.0.0-preview4 every request carries the transport's request context: the wrapper hands it on with
         // the token, never null in its place. Its constructor is the SDK's own, so the test takes an empty instance.
@@ -72,13 +72,18 @@ public sealed class A2ARequestHandlerTests
                     : Activator.CreateInstance(p.ParameterType))
                 .ToArray();
             if (args.FirstOrDefault() is CancelTaskRequest cancel) cancel.Id = "task-1";
-            method.Invoke(wrapper, args);
+            var answer = method.Invoke(wrapper, args);
+            if (answer is IAsyncEnumerable<StreamResponse> events)
+                await foreach (var _ in events) { }   // a stream asks the SDK when it is read
+            else
+                await (Task)answer!;
         }
         await wrapper.DisposeAsync();
 
         var calls = sdk.ReceivedCalls().Where(c => c.GetMethodInfo().DeclaringType == typeof(IA2ARequestHandler)).ToList();
-        calls.Select(c => c.GetMethodInfo().Name).Should().BeEquivalentTo(methods.Select(m => m.Name),
-            "every request goes on to the SDK");
+        calls.Select(c => c.GetMethodInfo().Name).Should().BeEquivalentTo(
+            methods.Select(m => m.Name).Where(name => name != nameof(IA2ARequestHandler.ListTasksAsync)),
+            "every request goes on to the SDK but the list, which the SDK would answer with everybody's tasks (BUG-322)");
         calls.Should().OnlyContain(c => c.GetArguments().Contains(context) && c.GetArguments().Contains(cts.Token),
             "the request context and the token go on with every request");
         await ((IAsyncDisposable)sdk).Received(1).DisposeAsync();

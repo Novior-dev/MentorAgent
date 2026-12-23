@@ -21,9 +21,10 @@ namespace Novior.MentorAgent.Server.Hubs;
 /// </para>
 ///
 /// <para>
-/// An action id that is <b>not</b> here has no owner to check: an SSE client's confirmation never
-/// passes through a hub connection, and neither does an in-process Blazor Server one. Those keep
-/// today's behaviour rather than failing closed, which would break HITL for every such host.
+/// A confirmation raised on an SSE request never passes through a hub connection: it is kept apart,
+/// with the principal of that request, for as long as the request runs (BUG-314). An action id that
+/// is in neither map has no owner to check — an in-process Blazor Server one. It keeps today's
+/// behaviour rather than failing closed, which would break HITL for every such host.
 /// </para>
 /// </summary>
 public sealed class MentorApprovalOwners
@@ -51,6 +52,21 @@ public sealed class MentorApprovalOwners
             if (pair.Value == connectionId)
                 _byAction.TryRemove(pair.Key, out _);
     }
+
+    // BUG-314 — the confirmations raised on an SSE request, and the principal of that request. They never pass through a
+    // hub connection, so they have no connection to look up: the request's principal is kept instead, for as long as
+    // the request runs, and /mentor/approve checks it the way it checks a connection's.
+    private readonly ConcurrentDictionary<Guid, System.Security.Claims.ClaimsPrincipal> _sse = new();
+
+    /// <summary>An SSE request of <paramref name="owner"/> raised <paramref name="actionId"/>.</summary>
+    internal void RecordSse(Guid actionId, System.Security.Claims.ClaimsPrincipal owner) => _sse[actionId] = owner;
+
+    /// <summary>The principal of the SSE request that raised it, or <see langword="null"/> when no SSE request did.</summary>
+    internal System.Security.Claims.ClaimsPrincipal? SseOwnerOf(Guid actionId)
+        => _sse.TryGetValue(actionId, out var owner) ? owner : null;
+
+    /// <summary>Forgets an SSE confirmation once its request has ended, and its turn with it.</summary>
+    internal void ForgetSse(Guid actionId) => _sse.TryRemove(actionId, out _);
 
     // Story 1326 — the confirmations raised in an AG-UI run. They are answered only by the resume of their own thread,
     // which checks their owner there; /mentor/approve refuses them with 404, before anything is answered. While one is

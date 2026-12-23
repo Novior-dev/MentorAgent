@@ -29,6 +29,119 @@ names of their time.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-23
+
+A front end such as CopilotKit can now give the assistant, through the AG-UI endpoint, the actions of its page and the
+data it shows (`MentorAgUiOptions.FrontEndActions` and `FrontEndContext`, both off by default): an action the gate
+lets through runs in the browser, and the page's data reaches the model as content, never as instructions; the threats
+are T36 to T38 in THREAT-MODEL.md. The widget runs in a WPF or Windows Forms window, in a `BlazorWebView`, with no
+generic host: the window says who the user is with its own `AuthenticationStateProvider`, for example from the Windows
+account, and `RequiredRoles` and the memory follow it. A message with two requests, one for a specialist and one for
+the coordinator's own action, now does both (BUG-306, a known issue of 1.8.0). Asked over A2A for an action it cannot
+run, the assistant's refusal is now returned as it is, with no second attempt that calls a tool in its place, and a
+task from another agent is not offered a navigation or the page's actions (BUG-312). The announced-action check can
+still make it call another action, which asks for a confirmation nobody can give over A2A and so does not run
+(BUG-319, under Known issues). Structured output, and the onboarding tour it writes, is now counted in the token
+totals and the dashboard (BUG-315). Five security fixes, three of them breaking (under Security): the headers of a
+remote A2A agent go only to the host of `AgentCardUrl` or to one listed in the new `MentorRemoteAgent.AllowedHosts`
+(BUG-313); a confirmation raised over SSE is answered only by its user (BUG-314); an A2A task is listed, read and
+cancelled only by the caller that started it (BUG-322); one that fails no longer sends the exception's text to the
+calling agent (BUG-316); a YAML definition can no longer end the process that reads it (BUG-320, with YamlDotNet
+18.1.2).
+
+### Added
+
+- **Novior.MentorAgent.Server:** the AG-UI endpoint can take what a front end such as CopilotKit declares in its run,
+  each part off by default. With `MentorAgUiOptions.FrontEndActions`, the run's `tools` are the UI actions of a page —
+  `forwardedProps.pageName`, or `PageName` — offered as the action policies decide and decided by the gate; one the
+  gate lets through ends the run with its `TOOL_CALL_*` events and `pendingToolCallIds`, runs in the client, and its
+  result comes back in a new run of the thread, of which only the call's id and whether it failed are read, never its
+  content. A tool outside the limits is not an action (`agui.tool-limit`, `agui.tool-description`,
+  `agui.tool-schema`, `agui.tool-name-taken`). With `MentorAgUiOptions.FrontEndContext`, the run's `context` reaches
+  the model as the page's data, in a block at the start of the user's last message of that run only, never in the
+  instructions or the stored conversation, within limits (`agui.context-limit`, `agui.context-description`,
+  `agui.context-value`, `agui.context-total`); a request that carries it exposes the conversation to the source
+  `ag-ui.context` for `ConfirmWritesAfterUntrustedContent`. `ResumeWindow` also bounds the wait for a front end's
+  result. Its threats are T36 to T38 in THREAT-MODEL.md, and T32 is rewritten.
+- **Novior.MentorAgent:** the assistant runs in a WPF or Windows Forms window, in a `BlazorWebView`.
+  `AddMentorAgent()` no longer needs a generic host: the plain `ServiceCollection` those windows build is enough, and
+  a relative `SkillsFolder` is read from the application's folder. The window says who the user is with its own
+  `AuthenticationStateProvider`, for example from the Windows account: the roles of `RequiredRoles` come from it on
+  every message, and the memory is kept under the account name. Nothing starts the hosted services without a host,
+  so `WarmUpAtStartup`, a custom `IMentorMetricsStore` and any other package that registers hosted services need the
+  start the README shows. The README has the setup, and the WPF control needs a Windows 10 target framework.
+
+### Fixed
+
+- **Novior.MentorAgent:** a message with two requests, one for a specialist and one for the coordinator's own action,
+  such as "How many orders are pending? Then log the note 'reviewed' on order 1004.", can do both (BUG-306, S3, from
+  1.0.0). The notice of the actions not available to the user now says first what the model can do: every part of a
+  message one of its tools does, also after a read or a delegation; only a part none of its tools does is refused.
+  With `RequireLookupForRecordQuestions`, the request that must read first also names the application's actions the
+  rest of the turn offers, to be called only for what the user asked for.
+- **Novior.MentorAgent:** asked over A2A for an action it could not run, the assistant said so and then called another
+  tool in its place, a navigation or an action that does something else (BUG-312, S3, from 1.0.0). A reply that called
+  no tool returning data is now judged first: one that states no value of the application's records, a refusal or a
+  policy, is returned as it is, with no second attempt. When the second attempt runs, its first request offers only the
+  tools that return data, and a task from another agent is not offered `navigate_to` or the page's UI actions. The
+  notice of the actions not available says that an action doing something else does not replace the one asked for.
+  The announced-action check can still take such a task to another action: BUG-319, under *Known issues*.
+- **Novior.MentorAgent:** structured output (`IMentorStructured`), and the onboarding tour it writes, called the model
+  unmetered: billed by the provider, and missing from the token totals, the dashboard and the action observers
+  (BUG-315, S3, from 1.0.0). Its calls are now counted under their model and reach the observers with `Purpose`
+  `Other`, outside any session.
+- **Novior.MentorAgent.Declarative:** one team file with a list left open before a key, such as `triggerOn: [review`,
+  left out every team written in YAML, and the log named no file (BUG-321, S3, from 1.4.0). That file alone is now left
+  out, with the line and column.
+
+### Security
+
+- **Breaking — Novior.MentorAgent:** the headers of a remote A2A agent (`MentorRemoteAgent.Headers`, such as its
+  token) went to any address its card announced, also another host or plain http, and a custom header followed a
+  redirect to another host (BUG-313, S2, from 1.0.0). Now an interface the card announces is used only on the scheme,
+  host and port of `AgentCardUrl`, or on a host listed in the new `MentorRemoteAgent.AllowedHosts` over https (plain
+  http only on loopback); the others are left out with a warning. The client follows no redirect and keeps no
+  cookies: a card address that redirects is reported with its target. An application whose agent card announces
+  another host adds that host to `AllowedHosts`; one whose card address redirects sets `AgentCardUrl` to the target.
+- **Breaking — Novior.MentorAgent.Server:** a confirmation raised over SSE (`GET` or `POST /mentor/chat`) could be
+  answered through `POST /mentor/approve` by any caller that knew its action id, signed in as another user or not
+  signed in: the owner was checked only for the confirmations raised on a hub connection (BUG-314, S2, from 1.0.0).
+  Now the principal of the SSE request is the owner, checked the same way: another user gets 403, a caller not signed
+  in 401. A request of a caller not signed in has nothing to compare, as before. An application in which another user
+  answered the confirmations of an SSE turn, as a supervisor, now gets 403, as over the hub. The action id reaches
+  only the owner's stream.
+- **Breaking — Novior.MentorAgent.Server:** any caller of the A2A endpoint could list the tasks of all the others, with
+  the assistant's replies in them, and read, follow, continue or cancel one by its id (BUG-322, S2, from 1.0.0): the
+  A2A SDK keeps every task in one store and does not ask who is calling, and MentorAgent did not either. Now a task
+  belongs to the caller that started it, known by its `NameIdentifier`, `sub`, `oid` or name and by who issued it.
+  Another caller is answered as for a task that does not exist, and `ListTasks` returns, and counts, only the caller's
+  own. A caller not signed in, or whose principal carries no id, cannot be told from another: `ListTasks` is empty for
+  it, and its tasks are read by their id, which is random and given only to the caller that started them. An
+  application in which one identity read the tasks another had started, as a supervisor or a second service, no longer
+  can.
+- **Novior.MentorAgent:** an A2A task that failed with an exception sent the exception's text to the calling agent, and
+  with it whatever it carried, such as a host name or a connection string (BUG-316, S3, from 1.0.0). The caller is now
+  told `Error: this agent could not complete the request.`; the exception stays in the application's log.
+- **Novior.MentorAgent.Declarative:** the text of a definition could end the application's process (BUG-320, S2, from
+  1.4.0). YamlDotNet before 18.1.2 overflows the stack on a list that holds itself, through its own alias, as the key
+  of a mapping (CVE-2026-142212, GHSA-r5w3-c3gf-w53h, high), and no `catch` stops it. The package now depends on
+  YamlDotNet 18.1.2: an application that references an older version itself gets NuGet's downgrade error (NU1605) until
+  it references 18.1.2 or later. A few lines of aliases to lists of aliases, which YamlDotNet still reads as billions of
+  nodes, could keep the application busy without end, and lists or mappings nested thousands deep still ended the
+  process. An agent's or a team's definition is now left out as `invalid-definition`, with the line and column, when an
+  alias is inside its own anchor or comes before it, when its aliases stand for more than 10,000 nodes, or when its
+  lists and mappings are nested more than 100 deep. Any other alias is read as before.
+
+### Known issues
+
+- **Novior.MentorAgent:** BUG-319 (S3, present from 1.3.0). Asked over A2A for an action it cannot run, such as
+  "Delete the cancelled orders.", the assistant can still call another action in its place. It reads the orders and
+  answers; the announced-action check (`CheckAnnouncedActions`, on by default) then judges that answer an announcement
+  of `cancel_order`, an action that does something else, and its one more request makes the model call it. That action
+  asks for a confirmation, which nobody can give in a task from another agent: it does not run, no data changes, and
+  the answer says that a person must confirm. 1.9.0 closes the other way to the same result, the second attempt of an
+  answer that read no data (BUG-312). The fix is planned for the next version.
+
 ## [1.8.0] - 2026-12-18
 
 `ConfirmWritesAfterUntrustedContent`, off by default, asks for confirmation of every action that writes once the
@@ -2894,6 +3007,7 @@ repository: THREAT-MODEL.md, PRIVACY.md, a map of the risks of LLM applications,
 - **MentorAgent:** `MentorRemoteAgent.RequiredRoles` is not enforced: any user can reach a remote agent.
 
 [Unreleased]: https://www.nuget.org/packages/Novior.MentorAgent
+[1.9.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.9.0
 [1.8.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.8.0
 [1.7.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.7.0
 [1.6.0]: https://www.nuget.org/packages/Novior.MentorAgent/1.6.0

@@ -32,8 +32,8 @@
          would drag the whole library onto a different Agent Framework version. -->
     <PackageReference Include="Microsoft.Agents.AI.Declarative" Version="1.28.0-rc1" />
     <!-- Story 1570, slice B: the teams' YAML (*.team.yaml), read with its node model only, never its reflection
-         deserializer. MIT; in THIRD-PARTY-NOTICES.md. -->
-    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+         deserializer. MIT; in THIRD-PARTY-NOTICES.md. Not before 18.1.2: GHSA-r5w3-c3gf-w53h (BUG-320). -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>

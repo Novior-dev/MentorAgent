@@ -2,6 +2,8 @@ using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Options;
+using Novior.MentorAgent.Options;
 using Novior.MentorAgent.Server.Endpoints;
 
 namespace Novior.MentorAgent.Extensions;
@@ -31,7 +33,7 @@ public static class AgUiEndpointRouteBuilderExtensions
     /// </summary>
     /// <param name="endpoints">The application's endpoint route builder.</param>
     /// <param name="pattern">The endpoint's path. Default: <c>/mentor/ag-ui</c>.</param>
-    /// <param name="configure">The limits of the threads (<see cref="MentorAgUiOptions"/>).</param>
+    /// <param name="configure">The limits of the threads, and the front end's actions (<see cref="MentorAgUiOptions"/>).</param>
     /// <returns>The endpoint's builder, for the application's authorization and CORS.</returns>
     public static IEndpointConventionBuilder MapMentorAgentAgUi(
         this IEndpointRouteBuilder endpoints,
@@ -51,6 +53,11 @@ public static class AgUiEndpointRouteBuilderExtensions
             throw new ArgumentOutOfRangeException(nameof(configure), options.MaxThreadsPerCaller, "MaxThreadsPerCaller must be at least 1.");
         if (options.ResumeWindow <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(configure), options.ResumeWindow, "ResumeWindow must be greater than zero.");
+        if (!Novior.MentorAgent.Core.MentorPageActionTrace.IsPageName(options.PageName))
+            throw new ArgumentException(
+                "PageName must be 1 to 128 characters, not white space only, with no control or format character.", nameof(configure));
+
+        if (options.FrontEndContext) WarnIfContextLeftOut(endpoints.ServiceProvider, pattern);
 
         var builder = endpoints.MapPost(pattern, MentorAgUiEndpoint.HandleAsync)
             .WithMetadata(options)
@@ -59,6 +66,25 @@ public static class AgUiEndpointRouteBuilderExtensions
         // Finally: after the application's own conventions, so a RequireAuthorization() put on what this returns is seen.
         builder.Finally(b => WarnIfOpen(endpoints.ServiceProvider, b, pattern));
         return builder;
+    }
+
+    /// <summary>
+    /// Story 1790 — where the coordinator cannot carry the front end's context for one run only, it is left out, and the
+    /// log says why.
+    /// </summary>
+    private static void WarnIfContextLeftOut(IServiceProvider services, string pattern)
+    {
+        var why = services.GetService<IOptions<MentorOptions>>()?.Value switch
+        {
+            { UseServiceManagedHistory: true } => "UseServiceManagedHistory is on, and the service would keep it in the stored conversation",
+            { Agent: not null }                => "the coordinator is a pre-built Agent (Path B)",
+            _                                  => null,
+        };
+        if (why is null) return;
+
+        services.GetService<ILoggerFactory>()?.CreateLogger("Novior.MentorAgent.Server").LogWarning(
+            "[MentorAgent] {Pattern} (AG-UI): FrontEndContext is on, but {Why}: the data a front end declares (ag-ui.context) " +
+            "does not reach the model.", pattern, why);
     }
 
     private static void WarnIfOpen(IServiceProvider services, EndpointBuilder builder, string pattern)

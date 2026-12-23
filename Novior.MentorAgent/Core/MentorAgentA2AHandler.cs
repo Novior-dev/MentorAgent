@@ -148,7 +148,10 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
         // received a Working update for a task it had never been given and answered the client
         // "Agent handler did not produce any response events" — on every request (BUG-078).
         var updater = new TaskUpdater(queue, context.TaskId, context.ContextId);
-        await updater.SubmitAsync(cancellationToken: cancellationToken);
+        // Whose the task is goes in with it (BUG-322). One that goes on keeps its owner: MentorA2ARequestHandler let only
+        // that caller through.
+        await updater.SubmitAsync(
+            context.Task is { } known ? known.Metadata : A2ATaskOwner.MetadataFor(caller), cancellationToken);
         await updater.StartWorkAsync(
             new Message { Role = A2A.Role.Agent, Parts = [Part.FromText("Processing...")] },
             cancellationToken: cancellationToken);
@@ -202,14 +205,27 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
             // indistinguishable from a looked-up one — and on the published rc.9 it was usually
             // invented ("quanti clienti Premium?" → 18, 3, 4, 11, 16… for 2; BUG-081). The signal is
             // structural, not textual: no tool that returns data ran. The same request is put once more,
-            // with the turn's context saying why; only the second reply is returned. One extra model
-            // turn, paid only by such A2A requests; a request that needs no tool (a policy answered
-            // from the documents) simply gets the same answer twice.
+            // with the turn's context saying why; only the second reply is returned.
             //
             // BUG-106: a navigation, a memory write or a skill returns no record, and no longer counts — on
             // the published rc.13 a load_skill call carried "the catalogue does not report the price"
-            // (false) past the retry. The judge below stays the net after the second attempt.
-            if (orchestrator.GroundingActivityInLastTurn == 0 && responseBuilder.Length > 0 && !running.CancelledByCaller)
+            // (false) past the retry.
+            //
+            // BUG-312: a reply with no tool is not wrong in itself. "This application cannot delete the cancelled
+            // orders" needs none, and put once more with a tool call required, the model called one anyway: it
+            // navigated, or read the orders and cancelled one. So a model is asked first, as after the second
+            // attempt, whether the reply states a value of the application's records: one that states none — a
+            // refusal, a policy from the documents — is returned as it is. A verdict that is not a clear no puts
+            // the request once more, as before. The second attempt's first request declares only the tools that
+            // return data (MentorOrchestrator.ReturnsData).
+            if (orchestrator.GroundingActivityInLastTurn == 0 && responseBuilder.Length > 0 && !running.CancelledByCaller
+                && !await orchestrator.ReplyStatesApplicationDataAsync(userText, responseBuilder.ToString(), cancellationToken))
+            {
+                _logger.LogDebug(
+                    "[MentorAgent:A2A] Task '{TaskId}': no tool returned data, and the reply states no value of the " +
+                    "records — returned as it is, without a second attempt.", context.TaskId);
+            }
+            else if (orchestrator.GroundingActivityInLastTurn == 0 && responseBuilder.Length > 0 && !running.CancelledByCaller)
             {
                 _logger.LogDebug(
                     "[MentorAgent:A2A] Task '{TaskId}': the reply was written without calling any tool that " +
@@ -252,12 +268,16 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
         {
             _logger.LogError(ex, "[MentorAgent:A2A] Error executing task '{TaskId}'.", context.TaskId);
 
+            // BUG-316 — the caller is another program, on another machine: it is told that the task failed, never why. An
+            // exception's text can carry what only this application should see — a host name, a path, a connection
+            // string, an application's own words — and the widget and the hub never show it either. The cause is in this
+            // log, on the line above.
             // Do NOT unsubscribe here — the finally block always runs and handles cleanup.
             await updater.FailAsync(
                 new Message
                 {
                     Role  = A2A.Role.Agent,
-                    Parts = [Part.FromText($"Error: {ex.Message}")]
+                    Parts = [Part.FromText(FailedTaskText)]
                 },
                 cancellationToken: cancellationToken);
             return;
@@ -317,6 +337,9 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
             cancellationToken: cancellationToken);
     }
 
+    /// <summary>What a caller is told of a task that failed with an exception (BUG-316): that it failed, not why.</summary>
+    internal const string FailedTaskText = "Error: this agent could not complete the request.";
+
     /// <summary>The metadata key of the marker of AI-generated text on the reply a caller gets.</summary>
     internal const string AiGeneratedMetadataKey = "aiGenerated";
 
@@ -344,6 +367,12 @@ internal sealed class MentorAgentA2AHandler : IAgentHandler
             _logger.LogInformation("[MentorAgent:A2A] Task '{TaskId}' cancelled by the caller.", context.TaskId);
         await new TaskUpdater(queue, context.TaskId, context.ContextId).CancelAsync(cancellationToken: cancellationToken);
     }
+
+    /// <summary>A caller named somebody else's task and was told that it does not exist (BUG-322): only this log says why.</summary>
+    internal void LogAnothersTask(string taskId, ClaimsPrincipal? caller)
+        => _logger.LogInformation(
+            "[MentorAgent:A2A] Task '{TaskId}' was started by another caller than {Caller}: answered as a task that does not exist.",
+            taskId, MentorUserKey.LogTag(caller));
 
     /// <summary>
     /// Stops the turn of task <paramref name="taskId"/> as Stop does, when one runs here: the decisions of its calls read

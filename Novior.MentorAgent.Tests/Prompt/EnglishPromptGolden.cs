@@ -187,16 +187,21 @@ internal static class EnglishPromptGolden
 
     /// <summary>
     /// The notice of a turn that left an action out (<c>RoleFilterChatClient.Notice</c>), from 1.2.0 at 579163c: English
-    /// in every language until it followed the turn's (BUG-224). The measures of BUG-200 belong to this text.
+    /// in every language until it followed the turn's (BUG-224). The measures of BUG-200 belonged to that text; since
+    /// BUG-306 it says first that every part of a message one of the tools does is the model's to do, and its refusal
+    /// is for the part none of them does, without the capitals that pushed the model to refuse.
     /// </summary>
     internal const string RoleNotice = """
         ## Action status for THIS request — MANDATORY, overrides the capability list above
         Every tool you were given in this request is available to this user: when the user asks for what one of
-        them does, call it. Some other actions of this application are NOT available to this user on this turn:
-        they are not among your tools, none of them will become available later in this turn, and you have no other
-        way to carry them out. Only when the user asks for something none of your tools can do, reply with ONE
-        short sentence saying plainly that you cannot do it here. Do not describe a plan, do not say you are about
-        to do it, do not promise it.
+        them does, call it. When a message asks for more than one thing, do yourself every part that one of your
+        tools does, also after you have read records or handed another part on.
+        Some other actions of this application are not available to this user on this turn: they are not among
+        your tools, none of them will become available later in this turn, and you have no other way to carry them
+        out. Only for a part of the request that none of your tools can do, say in one short sentence that you
+        cannot do it here; do not describe a plan for it, do not say you are about to do it, do not promise it.
+        An action that does something else does not replace the one asked for: when none of your tools does exactly what is
+        asked, say so, and do not call another one in its place.
         NEVER write that an action has been carried out unless a tool you called returned that it was: no "done",
         no "updated", no invented confirmation. Claiming an action you did not perform is a worse failure than
         refusing.

@@ -146,7 +146,7 @@ run in the user's browser. To offer them, MentorAgent needs to know what each pa
 The scan is the main way to give the AutoMentor its pages; the observation adds what the scan did not open.
 
 ```xml
-<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.8.0" Condition="'$(Configuration)' == 'Debug'" />
+<PackageReference Include="Novior.MentorAgent.Scanner" Version="1.9.0" Condition="'$(Configuration)' == 'Debug'" />
 ```
 
 ```csharp
@@ -188,7 +188,7 @@ novior-mentor scan --url https://test.example.com --project src/Shop/Shop.csproj
   Router's route objects included, runs the recipes, and observes the page.
 
 ```js
-import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.8.0';
+import { attach, path } from 'https://api.example.com/mentor/agent.js?v=1.9.0';
 const mentor = attach(connection, { accessToken: () => token(), routes: ['/orders', '/orders/:id'] });
 await connection.invoke('UpdatePageContext', { pageName: 'Orders', contextData: {}, uiActions: [], path: path() });
 ```

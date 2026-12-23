@@ -91,4 +91,19 @@ public sealed class DependencyAuditTests
         references.Should().OnlyContain(r => r.Version >= new Version(10, 0, 16),
             "Microsoft.Extensions.Validation up to 10.0.15 carries GHSA-rqwp-67g9-2w53");
     }
+
+    [Fact]
+    public void YamlDotNet_is_the_release_that_fixes_CVE_2026_142212()
+    {
+        // 1.9.0's candidate was built on YamlDotNet 18.1.0, which got a high-severity advisory (GHSA-r5w3-c3gf-w53h,
+        // CVE-2026-142212) before its release: a definition file could end the process (BUG-320).
+        var references = ProjectFiles()
+            .SelectMany(p => XDocument.Load(p).Descendants("PackageReference")
+                .Where(r => (string?)r.Attribute("Include") == "YamlDotNet")
+                .Select(r => (Project: Path.GetFileNameWithoutExtension(p), Version: Version.Parse((string)r.Attribute("Version")!))))
+            .ToList();
+
+        references.Should().ContainSingle().Which.Project.Should().Be("Novior.MentorAgent.Declarative");
+        references.Should().OnlyContain(r => r.Version >= new Version(18, 1, 2), "YamlDotNet before 18.1.2 carries GHSA-r5w3-c3gf-w53h");
+    }
 }

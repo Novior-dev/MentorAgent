@@ -190,6 +190,40 @@ public sealed class UntrustedContentConfirmationTests
         (await TurnAsync(host, "read_inbox", "show_order_card")).Should().BeEmpty();
     }
 
+    /// <summary>
+    /// BUG-306 — with the option off the gate counts the reads of untrusted content, for <c>route_to_specialist</c>'s note,
+    /// and does nothing else: the same calls run, nothing asks, nothing is refused, and the conversation's session keeps
+    /// no exposure — restored where the option is on, it asks nothing for what was read while it was off.
+    /// </summary>
+    [Fact]
+    public async Task Off_the_reads_are_only_counted_the_same_calls_run_and_the_session_keeps_nothing()
+    {
+        var observer = new RecordingActionObserver();
+        System.Text.Json.JsonElement snapshot;
+        await using (var off = Host(o =>
+               {
+                   RegisterMailbox(o);
+                   o.ConfirmWritesAfterUntrustedContent = false;
+               }, observer: observer))
+        {
+            (await TurnAsync(off, "read_latest_email", "refund_order", "read_inbox", "show_order_card")).Should().BeEmpty();
+            await off.Get<MentorActionDecisions>().FlushAsync();
+
+            off.Get<Mailbox>().Refunded.Should().Equal(42);
+            off.Get<TestOrderService>().Invoked.Should().Contain(i => i.StartsWith("ShowOrderCard"));
+            observer.Seen.Should().NotContain(d => d.Outcome == MentorActionOutcome.Denied
+                                                   || d.Outcome == MentorActionOutcome.ConfirmationRequested);
+            off.Get<MentorTurnContext>().ReadUntrustedContent.Should().Be(2, "the e-mail the action read and the MCP result");
+            off.Get<MentorTurnContext>().ExposedBy.Should().BeNull();
+            snapshot = (await off.Orchestrator.SerializeSessionAsync())!.Value;
+        }
+
+        await using var on = Host();
+        await on.Orchestrator.RestoreSessionAsync(snapshot);
+        (await TurnAsync(on, "show_order_card")).Should().BeEmpty(
+            "what was read with the option off left no exposure in the conversation");
+    }
+
     [Fact]
     public async Task Reads_never_ask_an_action_declared_read_only_or_an_MCP_tool_marked_read_only()
     {

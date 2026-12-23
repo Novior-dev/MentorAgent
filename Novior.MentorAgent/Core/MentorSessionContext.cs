@@ -30,6 +30,18 @@ internal sealed class MentorSessionContext
     /// <summary>The block of the run in progress, or null before the first one.</summary>
     internal string? Block { get; set; }
 
+    /// <summary>
+    /// Story 1790 — the data a front end declared for the run in progress (<c>MentorAgUiOptions.FrontEndContext</c>), as
+    /// the block that goes at the start of the user's last message, after <see cref="Block"/>, whatever the placement of
+    /// the session's context; <see langword="null"/> without any. Content the application does not control: never in the
+    /// instructions, never in the stored conversation, and the conversation is exposed to <see cref="DeclaredBy"/> once
+    /// the model has read it (<c>ConfirmWritesAfterUntrustedContent</c>).
+    /// </summary>
+    internal string? Declared { get; set; }
+
+    /// <summary>The source of <see cref="Declared"/>, as <c>IsTrustedContentSource</c> is asked and decisions name it.</summary>
+    internal string? DeclaredBy { get; set; }
+
     internal string Mark => $"{MarkCharacter}app-context {Code}⟧";
 
     /// <summary>The last line of the session's part of the instructions: where the block is, and how it is marked.</summary>

@@ -360,8 +360,10 @@ public sealed class ForcedReadWithoutFilterTests
 
         var calls = CoordinatorCalls(host);
         calls[0].ToolMode.Should().Be(ChatToolMode.RequireAny);
-        calls[0].Instructions.Should().NotBeNullOrWhiteSpace().And.Be(calls[1].Instructions,
+        calls[0].Instructions.Should().NotBeNullOrWhiteSpace().And.StartWith(calls[1].Instructions!,
             "the request is cloned: the coordinator's instructions travel unchanged");
+        calls[0].Instructions![calls[1].Instructions!.Length..].Trim().Should().StartWith(
+            "This first request gives you only some of your tools", "BUG-306: only the sentence about what comes after the read is added");
         calls[0].ToolNames.Should().NotContain("highlight_row", "a UI action must not be able to satisfy the requirement");
         calls[1].ToolNames.Should().Contain("highlight_row", "after the read the UI actions are back");
         host.Chat.Calls.Should().OnlyContain(c => !c.AdditionalPropertyKeys.Contains(Novior.MentorAgent.Middleware.ToolFilterChatClient.ForcedCallKey),

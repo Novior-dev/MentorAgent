@@ -111,7 +111,7 @@ internal sealed class RoleFilterChatClient(IChatClient innerClient) : Delegating
             copy.Instructions = string.Concat(text.AsSpan(0, at), forUser, text.AsSpan(at + built.Length));
 
         if (_notice is { } notice)
-            copy.Instructions = string.IsNullOrEmpty(copy.Instructions) ? notice : copy.Instructions + "\n\n" + notice;
+            copy.Instructions = MentorPromptBuilder.AppendKeepingLeftRuleLast(copy.Instructions, notice);
 
         return copy;
     }

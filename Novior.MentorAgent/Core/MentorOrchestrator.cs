@@ -110,6 +110,12 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     private ForcedReadChatClient? _forcedRead;
 
     /// <summary>
+    /// BUG-312 — narrows the first request of an A2A request's second attempt to the tools that return data
+    /// (<see cref="ReturnsData"/>). Path A only; armed by <see cref="BuildRunOptions"/>.
+    /// </summary>
+    private GroundingRetryToolsChatClient? _groundingRetryTools;
+
+    /// <summary>
     /// The coordinator's actions that need a role, with the roles the gate asks for (BUG-200). Empty when none does:
     /// the user is then never read for it.
     /// </summary>
@@ -207,8 +213,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
 
     /// <summary>
     /// Asks the classifier model one question about a reply that was written <b>without any tool</b>:
-    /// does it state a value of the application's live records? Used only by the A2A handler, and only
-    /// after a second tool-less attempt (BUG-081). A model judges it, not a pattern: "9 clienti
+    /// does it state a value of the application's live records? Used only by the A2A handler: after a
+    /// second tool-less attempt (BUG-081), and before it, since BUG-312, so a reply that states none is
+    /// returned without one. A model judges it, not a pattern: "9 clienti
     /// Premium" and "il reso è possibile entro 30 giorni" both contain a number, and only one of them
     /// is an invented record. Fails <b>closed</b> — an answer nobody could check is not returned.
     /// </summary>
@@ -366,7 +373,7 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         // await — including during EnsureInitializedAsync (MCP connections, first call).
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _currentCts = cts;
-        Turn?.BeginTurn(cts.Token);   // a new turn id for the gate's decisions (story 180)
+        Turn?.BeginTurn(cts.Token, userMessage.Length);   // a new turn id for the gate's decisions (story 180)
 
         // Show the loading indicator immediately — before EnsureInitializedAsync, which can
         // take several seconds on the first call (MCP server connections, skills discovery).
@@ -931,6 +938,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
 
         if (_pathBTools is not { Count: > 0 } tools)
         {
+            // BUG-312 — the first request of the second attempt declares only the tools that return data.
+            _groundingRetryTools?.Arm(requireTool);
+
             // Path A. Story 1288 — the actions of the page now shown: the gate brings them up to the page after every
             // call of the run, so an action of the page navigate_to opened is offered in the same turn.
             var pageActions = _pageActions?.Current(_coordinatorTools) ?? [];
@@ -948,8 +958,10 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         var providers = _pathBContextProviders is { Length: > 0 } p ? p : null;
         return new ChatClientAgentRunOptions(new ChatOptions
         {
-            // BUG-200: only what this turn's user may run.
-            Tools    = [.. tools.Where(t => t is not AIFunction f || !leftOut.Contains(f.Name))],
+            // BUG-200: only what this turn's user may run. BUG-312 — the second attempt at an A2A request declares only
+            // the tools that return data. The host's agent runs the whole turn with these options, so on Path B the
+            // follow-ups of that attempt keep the narrower list too.
+            Tools    = [.. tools.Where(t => (t is not AIFunction f || !leftOut.Contains(f.Name)) && (!requireTool || ReturnsData(t)))],
             ToolMode = toolMode,
         })
         {
@@ -2713,7 +2725,11 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             // SessionContextPlacement.LastUserMessage: the context of each request goes at the start of the user's last
             // message, on the coordinator's own provider clients — wrappers of this pipeline, never the host's ChatClient,
             // which the classifiers, memory extraction, the specialists and the team members use too.
-            var sessionContext = SessionContextInTurn();
+            // Story 1790: the data a front end declares for its run (MentorAgUiOptions.FrontEndContext) goes there too,
+            // whatever the placement of the session's context — but with service-managed history, where the service would
+            // keep it in the stored message; a request that carries it exposes the conversation to its source (story 1788).
+            var sessionContext = SessionContextInTurn()
+                                 ?? (_options.UseServiceManagedHistory ? null : _sp.GetService<MentorSessionContext>());
             IChatClient Coordinators(IChatClient client)
             {
                 // BUG-225: next to the provider, so that every wrapper above it, and the function-invoking client, see
@@ -2721,7 +2737,10 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 client = UniqueCallIds(client);
                 return sessionContext is null
                     ? client
-                    : new SessionContextChatClient(client, sessionContext, loggerFactory.CreateLogger<SessionContextChatClient>());
+                    : new SessionContextChatClient(client, sessionContext, loggerFactory.CreateLogger<SessionContextChatClient>(),
+                        // Once a turn: every request of the turn carries the block, and the application's
+                        // IsTrustedContentSource, which may throw and say so, is asked only while nothing is exposed.
+                        source => { if (Turn?.ExposedBy is null) UntrustedContentSources.Expose(_options, Turn, source, _logger); });
             }
             IChatClient pipeline = Coordinators(_options.ChatClient);
 
@@ -2870,6 +2889,11 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             // pipeline: CheckAnnouncedActions is read at every turn, and outside a second pass it changes nothing.
             pipeline = _announcedCheck = new AnnouncedActionChatClient(pipeline, _logger, _options.UseServiceManagedHistory);
 
+            // BUG-312 — inside the tool filter, the forced read and the role filter: it narrows what they kept for the
+            // first request of an A2A request's second attempt.
+            pipeline = _groundingRetryTools = new GroundingRetryToolsChatClient(
+                pipeline, ReturnsData, loggerFactory.CreateLogger<GroundingRetryToolsChatClient>());
+
             // Wave 1 #4 — dynamic tool filtering (opt-in). Outermost, above the forced-call reader; only L1 + MCP
             // tools are candidates, so the page's UI actions, tools of the run (story 1288), are always kept.
             if (_options.EnableToolFiltering && _options.EmbeddingGenerator is null)
@@ -2960,7 +2984,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                     forcing ? ClassifyRequestAsync : null,
                     forcing ? WaysOut(discovery) : null,
                     // 749 — a provider that refuses a required tool choice: the call is asked for instead.
-                    () => RequiredToolChoiceRefused);
+                    () => RequiredToolChoiceRefused,
+                    // BUG-306 — the forced read names the actions the rest of the turn declares.
+                    later => ToolsAfterRead(later, filterableNames));
 
                 if (forcibleRead is not null)
                     BuildLog.LogInformation(
@@ -3014,7 +3040,8 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 pipeline = _forcedRead = new ForcedReadChatClient(
                     pipeline, everyRead, ClassifyRequestAsync, WaysOut(discovery),
                     loggerFactory.CreateLogger<ForcedReadChatClient>(),
-                    () => RequiredToolChoiceRefused);   // 749 — the call is asked for instead
+                    () => RequiredToolChoiceRefused,    // 749 — the call is asked for instead
+                    later => ToolsAfterRead(later, ApplicationToolNames(discovery)));   // BUG-306
                 BuildLog.LogInformation(
                     "[MentorAgent] Questions about a value of the records are answered after a read (RequireLookupForRecordQuestions), " +
                     "chosen among every declared read: there is no semantic tool filtering to select among them.");
@@ -3754,6 +3781,140 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         "specialist already did.]";
 
     /// <summary>
+    /// BUG-306 — what follows an answer of this application's own specialists when one of them said what it left
+    /// (<see cref="MentorPromptBuilder.LeftRule"/>), in place of <see cref="OwnToolsNote"/>. Measured live, the general
+    /// note was not enough: zero runs in twelve did the coordinator's half. A task with its words, and the closest of the
+    /// coordinator's own actions, is easier to act on than a note to infer it from. It stays a condition — "if that is
+    /// part of the user's request in this turn" — because the part comes from a specialist's answer, and the line is
+    /// clipped and cleaned (<see cref="LeftPart"/>) so it cannot close the quotation or the note.
+    /// </summary>
+    /// <param name="part">What the specialist left, cleaned.</param>
+    /// <param name="closest">The closest of the coordinator's actions offered in this turn; <see langword="null"/>
+    /// without an embedding generator.</param>
+    internal static string LeftNote(string part, string? closest)
+        => "[Note for you, not text for the user — the specialist did not do: \"" + part + "\". If that is part of " +
+           "the user's request in this turn, do it now with one of your own tools" +
+           (closest is null ? string.Empty : " (closest: " + closest + ")") +
+           ", before you answer; do not repeat what the specialist did.]";
+
+    /// <summary>BUG-306 — the longest part of a <c>[LEFT: …]</c> line the coordinator is told.</summary>
+    internal const int LeftPartMaxLength = 200;
+
+    /// <summary>
+    /// BUG-306 — the part the first <c>[LEFT: …]</c> of this application's specialists names, as the coordinator is
+    /// told it: one line, without brackets, double quotes or backticks, at most <see cref="LeftPartMaxLength"/>
+    /// characters. The line is read wherever it starts — measured live, a specialist may write it at the end of its
+    /// last sentence — and the part runs to the closing <c>]</c> or the end of the line. <see langword="null"/> without
+    /// such a line, or with an empty one. A remote agent's answer is not read: its system was asked, and the line is this
+    /// application's protocol.
+    /// </summary>
+    internal static string? LeftPart(AgentResponse response, IReadOnlyCollection<string> remoteAgentNames)
+    {
+        foreach (var message in response.Messages)
+        {
+            if (!SpokeLocally(message, remoteAgentNames)) continue;
+            foreach (var line in message.Text.Split('\n'))
+            {
+                if (LeftSpan(line) is not { } span) continue;
+                var rest = line[(span.Start + MentorPromptBuilder.LeftLinePrefix.Length)..span.End];
+                var cleaned = new string(rest.Select(c => c is '[' or ']' or '"' or '“' or '”' or '«' or '»' or '`'
+                                                            || char.IsControl(c) ? ' ' : c).ToArray());
+                cleaned = string.Join(' ', cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                if (cleaned.Length > LeftPartMaxLength) cleaned = cleaned[..LeftPartMaxLength].TrimEnd();
+                return cleaned.Length > 0 ? cleaned : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>BUG-306 — where the answer of this application's specialists has a <c>[LEFT:</c>, for the log.</summary>
+    internal enum LeftAt
+    {
+        /// <summary>No <c>[LEFT:</c> in the answer.</summary>
+        None,
+
+        /// <summary>A line starts with it.</summary>
+        LineStart,
+
+        /// <summary>It is inside a line, after other text.</summary>
+        InsideLine,
+    }
+
+    /// <summary>
+    /// BUG-306 — where the first <c>[LEFT:</c> of this application's specialists is, without what it says: so the log
+    /// tells a specialist that did not write the line from one that wrote it where the reading did not look.
+    /// </summary>
+    internal static LeftAt LeftWhere(AgentResponse response, IReadOnlyCollection<string> remoteAgentNames)
+    {
+        foreach (var message in response.Messages)
+        {
+            if (!SpokeLocally(message, remoteAgentNames)) continue;
+            foreach (var line in message.Text.Split('\n'))
+                if (LeftSpan(line) is { } span)
+                    return span.AtLineStart ? LeftAt.LineStart : LeftAt.InsideLine;
+        }
+
+        return LeftAt.None;
+    }
+
+    /// <summary>
+    /// BUG-306 — the first <c>[LEFT: …]</c> on <paramref name="line"/>: where it starts, where it ends (after the
+    /// closing <c>]</c>, or at the end of the line), and whether only markup (<c>`</c>, <c>*</c>, <c>-</c>, spaces) comes
+    /// before it.
+    /// </summary>
+    private static (int Start, int End, bool AtLineStart)? LeftSpan(string line)
+    {
+        var start = line.IndexOf(MentorPromptBuilder.LeftLinePrefix, StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return null;
+        var close = line.IndexOf(']', start + MentorPromptBuilder.LeftLinePrefix.Length);
+        var end = close >= 0 ? close : line.Length;
+        var atLineStart = line[..start].Trim().TrimStart('`', '*', '-', ' ').Length == 0;
+        return (start, end, atLineStart);
+    }
+
+    /// <summary>
+    /// BUG-306 — <paramref name="text"/> without its <c>[LEFT: …]</c>: they are for the coordinator, never the user.
+    /// One inside a sentence is cut out of it, with the markup around it; a line left with nothing else goes.
+    /// </summary>
+    internal static string WithoutLeftLines(string text)
+    {
+        if (!text.Contains(MentorPromptBuilder.LeftLinePrefix, StringComparison.OrdinalIgnoreCase)) return text;
+
+        var kept = new List<string>();
+        foreach (var original in text.Split('\n'))
+        {
+            var line = original;
+            var cut = false;
+            while (LeftSpan(line) is { } span)
+            {
+                var (start, end, _) = span;
+                var from = start;
+                while (from > 0 && line[from - 1] is '`' or '*') from--;
+                var to = end < line.Length ? end + 1 : end;   // past the closing ']'
+                while (to < line.Length && line[to] is '`' or '*') to++;
+                var head = line[..from].TrimEnd();
+                var tail = to < line.Length ? line[to..].TrimStart() : string.Empty;
+                line = head.Length == 0 ? tail : tail.Length == 0 ? head
+                    : char.IsPunctuation(tail[0]) ? head + tail : head + " " + tail;
+                cut = true;
+            }
+
+            if (!cut) kept.Add(line);
+            else if (line.Trim().TrimStart('-', '*', '`').Trim().Length > 0) kept.Add(line.TrimEnd());
+        }
+
+        return string.Join('\n', kept).TrimEnd();
+    }
+
+    /// <summary>An assistant message with words, of a specialist of this application: not the router's, not a remote agent's.</summary>
+    private static bool SpokeLocally(ChatMessage m, IReadOnlyCollection<string> remoteAgentNames)
+        => m.Role == ChatRole.Assistant
+           && !string.Equals(m.AuthorName, MentorPromptBuilder.HandoffRouterName, StringComparison.OrdinalIgnoreCase)
+           && !(m.AuthorName is { } author && remoteAgentNames.Contains(author, StringComparer.OrdinalIgnoreCase))
+           && !string.IsNullOrWhiteSpace(m.Text);
+
+    /// <summary>
     /// The same, for a host that has remote agents — so the result can also say <b>whose</b> the
     /// answer is.
     ///
@@ -3784,13 +3945,25 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
     /// <param name="answered">
     /// Story 1942 — the agents whose words are the answer, in the order they spoke; not called when nobody answered.
     /// </param>
+    /// <param name="left">
+    /// BUG-306 — what a specialist of this application said it left (<see cref="LeftPart"/>) and the closest of the
+    /// coordinator's actions; <see langword="null"/> when none said so. The <c>[LEFT: …]</c> lines are removed from the
+    /// answer either way.
+    /// </param>
+    /// <param name="readUntrusted">
+    /// BUG-306 — whether the delegation read content the application does not control. Asked after
+    /// <paramref name="answered"/>, which counts a remote answer; with a yes the note is <see cref="OwnToolsNote"/>, not
+    /// <see cref="LeftNote"/>: such content could have written the line.
+    /// </param>
     internal static string DelegationResult(
         AgentResponse response,
         ILogger logger,
         string? requestedSpecialist,
         IReadOnlyCollection<string> remoteAgentNames,
         Func<string, bool>? isReadOnly = null,
-        Action<IReadOnlyList<string>>? answered = null)
+        Action<IReadOnlyList<string>>? answered = null,
+        (string Part, string? Closest)? left = null,
+        Func<bool>? readUntrusted = null)
     {
         // Who spoke and with what, never what was said: enough to tell "the router answered in
         // prose" from "the specialist failed" from "the specialist called a tool and stopped",
@@ -3811,9 +3984,15 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                         && !string.Equals(m.AuthorName, MentorPromptBuilder.HandoffRouterName, StringComparison.OrdinalIgnoreCase)
                         && !string.IsNullOrWhiteSpace(m.Text))
             .ToList();
-        var fromSpecialists = spoken.Select(m => m.Text).ToList();
+        // BUG-306: the [LEFT: …] lines of this application's specialists are for the coordinator, never the user.
+        var fromSpecialists = spoken
+            .Select(m => m.AuthorName is { } author && remoteAgentNames.Contains(author, StringComparer.OrdinalIgnoreCase)
+                ? m.Text
+                : WithoutLeftLines(m.Text))
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .ToList();
 
-        if (fromSpecialists.Count > 0)
+        if (spoken.Count > 0)
         {
             static List<string> Authors(IEnumerable<ChatMessage> messages) => messages
                 .Select(m => m.AuthorName)
@@ -3838,9 +4017,23 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
             var local = answeredBy.Count == 0
                         || answeredBy.Any(n => !remoteAgentNames.Contains(n, StringComparer.OrdinalIgnoreCase));
 
+            // BUG-306: what a specialist said it left becomes the coordinator's task, unless the delegation read content
+            // the application does not control, which could have written the line: then the general note, as in 1.8.0.
+            var note = string.Empty;
+            if (local)
+            {
+                var targeted = left is not null && readUntrusted?.Invoke() != true;
+                if (left is not null)
+                    logger.LogDebug(targeted
+                        ? "[MentorAgent] route_to_specialist: a specialist said what it left; the coordinator is told that part."
+                        : "[MentorAgent] route_to_specialist: a specialist said what it left, but the delegation read content " +
+                          "the application does not control: the coordinator gets the general note.");
+                note = "\n\n" + (targeted && left is { } l ? LeftNote(l.Part, l.Closest) : OwnToolsNote);
+            }
+
             return AnswerSource(answeredBy, tookPart, requestedSpecialist, remoteAgentNames, logger)
                    + string.Join("\n\n", fromSpecialists)
-                   + (local ? "\n\n" + OwnToolsNote : string.Empty);
+                   + note;
         }
 
         // The workflow swallows a specialist's exception into an ErrorContent (and, with
@@ -4582,6 +4775,47 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         => _confirmations.IsDeclaredReadOnly(toolName) || _mcpToolsBuilder.ReadOnlyToolNames.Contains(toolName);
 
     /// <summary>
+    /// BUG-312 — whether <paramref name="tool"/> is declared on the first request of an A2A request's second attempt, which
+    /// is required to call a tool (BUG-081): a tool that returns data. Not a navigation, a UI action, a memory write or a
+    /// skill (<see cref="NonGroundingTools"/>), and not an action the application marks as one that changes data, with a
+    /// confirmation. When the application declares which of its tools only read, only those: an action it does not
+    /// declare may write. A delegation, a team and a provider-hosted tool return data, and stay.
+    /// </summary>
+    private bool ReturnsData(AITool tool)
+    {
+        if (tool is not AIFunction function) return true;
+        var name = function.Name;
+        if (NonGroundingTools.Contains(name) || _confirmations.IsDeclaredConfirmationGated(name)) return false;
+        if (!IsApplicationAction(name) && !_mcpTools.OfType<AIFunction>().Any(f => f.Name == name)) return true;
+        return IsDeclaredRead(name) || !AnyDeclaredRead();
+    }
+
+    /// <summary>BUG-312 — whether the application declares any of its tools as one that only reads.</summary>
+    private bool AnyDeclaredRead()
+        => _discovery.Discover().Level1Methods.Any(m => IsDeclaredRead(m.ToolName)) || _mcpToolsBuilder.ReadOnlyToolNames.Any();
+
+    /// <summary>The application's actions and its MCP servers' tools, by name: what the tool filter ranks.</summary>
+    private HashSet<string> ApplicationToolNames(DiscoveryResult discovery)
+        => new([.. discovery.Level1Methods.Select(m => m.ToolName), .. _mcpTools.OfType<AIFunction>().Select(f => f.Name)],
+               StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// BUG-306 — the sentence of a forced read's request (<see cref="MentorPromptTexts.ToolsAfterRead"/>): which of the
+    /// application's tools, other than its declared reads, the next requests of the turn declare. Null when none: a
+    /// question the reads answer alone needs no sentence. The tools come from the request, which has already lost
+    /// those the user may not run (<see cref="RoleFilterChatClient"/> sits outside), so an action left out is never
+    /// named (BUG-200). In the turn's language.
+    /// </summary>
+    private string? ToolsAfterRead(IEnumerable<AITool> later, IReadOnlySet<string> applicationTools)
+    {
+        List<string> names = [.. later.OfType<AIFunction>().Select(f => f.Name)
+            .Where(n => applicationTools.Contains(n) && !IsDeclaredRead(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+        return names.Count == 0 ? null
+            : MentorPromptTexts.For(Lang).ToolsAfterRead.Replace("{tools}", string.Join(", ", names), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Story 526 — the model called <paramref name="toolName"/>, an action of the application its agent was not given in
     /// this turn: the agent answered "not found", nothing ran, and the turn does not count as one that acted. Story 1600 —
     /// no gate saw the call, so its one decision is given here, Denied with <see cref="MentorActionReasons.NotOffered"/>:
@@ -4808,6 +5042,9 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                 var stateService = _stateService;
                 var catalog = _sp.GetService<MentorAgentCatalog>();
                 var options = _options;
+                // BUG-306: the filter is built after the tools; the ways out are not what a specialist left.
+                Func<ToolFilterChatClient?> toolFilter = () => _toolFilter;
+                IReadOnlySet<string> waysOut = _delegations;
 
                 // Which specialists are another system (BUG-082): the ones this turn was TOLD about
                 // — configured, or built. A peer that was down when the session was built is in every
@@ -4828,12 +5065,50 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                     async ([System.ComponentModel.Description(OwnPartOfTheRequest)] string request,
                            [System.ComponentModel.Description("Name of the specialist to use, when the user named one or one clearly fits; omit to let the router choose")] string? specialist = null,
                            CancellationToken cancellationToken = default) =>
-                        DelegationResult(
-                            await handoffAgent.RunAsync(
-                                // For the local router only — A2AChatClient strips it before anything
-                                // leaves the process (BUG-080).
-                                SpecialistMarker.Apply(request, specialist),
-                                cancellationToken: cancellationToken),
+                    {
+                        // BUG-306: content the application does not control read during this delegation, counted from
+                        // here, with ConfirmWritesAfterUntrustedContent on or off.
+                        var readBefore = turn?.ReadUntrustedContent ?? 0;
+                        bool ReadUntrusted() => (turn?.ReadUntrustedContent ?? 0) != readBefore;
+
+                        // #2298: how much of the user's message the coordinator handed over. Lengths only, never text.
+                        if (logger.IsEnabled(LogLevel.Debug))
+                        {
+                            if (turn?.MessageLength is { } messageLength)
+                                logger.LogDebug("[MentorAgent] route_to_specialist: request: {Request} of {Message} characters.",
+                                    request.Length, messageLength);
+                            else
+                                logger.LogDebug("[MentorAgent] route_to_specialist: request: {Request} characters.",
+                                    request.Length);
+                        }
+
+                        var response = await handoffAgent.RunAsync(
+                            // For the local router only — A2AChatClient strips it before anything
+                            // leaves the process (BUG-080).
+                            SpecialistMarker.Apply(request, specialist),
+                            cancellationToken: cancellationToken);
+
+                        // BUG-306: what a specialist of this application said it left, and the closest of the
+                        // coordinator's actions offered in this turn: only with an embedding generator, whose filter
+                        // knows the turn's offer, and not when the delegation read untrusted content.
+                        IReadOnlyCollection<string> remoteAgents =
+                            [.. remoteNames, .. (catalog?.RemoteAgents.Select(a => a.Name).OfType<string>() ?? [])];
+                        var part = LeftPart(response, remoteAgents);
+                        if (logger.IsEnabled(LogLevel.Debug))
+                            logger.LogDebug(
+                                "[MentorAgent] route_to_specialist: [LEFT: in the answer of this application's specialists: {Where}.",
+                                LeftWhere(response, remoteAgents) switch
+                                {
+                                    LeftAt.LineStart => "at the start of a line",
+                                    LeftAt.InsideLine => "inside a line",
+                                    _ => "none",
+                                });
+                        var closest = part is not null && !ReadUntrusted() && toolFilter() is { } filter
+                            ? await filter.ClosestOfTurnAsync(part, waysOut, cancellationToken)
+                            : null;
+
+                        return DelegationResult(
+                            response,
                             logger, specialist, remoteNames, confirmations.IsDeclaredReadOnly,
                             // Story 1942 — who answered, in order: another system's agent if the turn was told it is
                             // remote, or a source declared it remote (IMentorAgentCatalog); else a specialist.
@@ -4850,9 +5125,13 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
                                     // Story 1788 — another system's answer is content the application does not control,
                                     // also from an agent a source built and declared remote, which no A2A client of
                                     // MentorAgent's wraps.
-                                    if (remote) UntrustedContentSources.Expose(options, turn, name, logger);
+                                    // BUG-306: counted with the option off too.
+                                    if (remote) UntrustedContentSources.Read(options, turn, name, logger);
                                 }
-                            }),
+                            },
+                            part is null ? null : (part, closest),
+                            ReadUntrusted);
+                    },
                     name: "route_to_specialist",
                     description: "Routes the request to one of the specialized agents and returns that agent's answer. " +
                                  "Call it whenever the request belongs to one of them: " +
@@ -4871,14 +5150,20 @@ internal sealed class MentorOrchestrator : IAsyncDisposable, Novior.MentorAgent.
         // Agent Skills: load_skill + read_skill_resource (static registration; discovery at call time)
         tools.AddRange(MentorSkillsBuilder.BuildTools(_skills, _logger));
 
+        // BUG-312 — a task from another agent has no page: nobody sees a navigation or a UI action. Required to call a
+        // tool on the second attempt, a model that had rightly said the application cannot do what was asked navigated to
+        // a page instead. Read before the coordinator is built, which is lazy, as for forget_all below.
+        var fromAnotherAgent = _sp.GetService<MentorTurnOrigin>()?.FromAnotherAgent == true;
+
         // UI Actions:
         // Path A (ChatClient): each UI action is a tool of the run (UIActionTools, story 1288) — no dispatcher needed.
         // Path B (pre-built AIAgent): no ChatClient to wrap, keep the legacy dispatcher tool.
-        if (_options.ChatClient is null)
+        if (_options.ChatClient is null && !fromAnotherAgent)
             tools.Add(BuildUIActionTool());
 
         // Navigation
-        tools.Add(BuildNavigationTool());
+        if (!fromAnotherAgent)
+            tools.Add(BuildNavigationTool());
 
         // Memory
         if (_options.UseMemoryContext)

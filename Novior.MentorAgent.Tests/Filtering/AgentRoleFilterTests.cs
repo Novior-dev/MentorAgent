@@ -33,7 +33,7 @@ namespace Novior.MentorAgent.Tests.Filtering;
 /// </summary>
 public sealed class AgentRoleFilterTests
 {
-    private const string Notice = "Some other actions of this application are NOT available to this user on this turn";
+    private const string Notice = "Some other actions of this application are not available to this user on this turn";
     private const string SignIn = "add that signing in may make it available";
 
     private static string LastSection(FakeChatClient.RecordedCall call)
@@ -111,6 +111,34 @@ public sealed class AgentRoleFilterTests
         calls.Should().NotBeEmpty("the specialist ran. Warnings: {0}", host.Logs.WarningText);
         calls.Should().OnlyContain(c => !c.ToolNames.Contains("cancel_shipment"));
         calls.Should().OnlyContain(c => LastSection(c).Contains(Notice) && LastSection(c).Contains(SignIn));
+    }
+
+    [Fact]
+    public async Task The_notice_comes_before_the_protocol_line_that_closes_the_specialists_instructions()
+    {
+        // BUG-306: measured live, a specialist did not follow the [LEFT:] protocol with this notice after it.
+        await using var host = MentorHostFixture.Create(o => o.MemoryAutoCapture = false);
+        host.Chat!.Respond(TrackOrder(host));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        host.Auth.SignIn("bob", "Admin");
+
+        (await host.RunTurnAsync("where is order 7?", deadline.Token)).Should().BeNull();
+
+        var calls = SpecialistCalls(host);
+        calls.Should().NotBeEmpty("the specialist ran. Warnings: {0}", host.Logs.WarningText);
+        calls.Should().OnlyContain(c => !c.ToolNames.Contains("cancel_shipment"), "bob is no Manager");
+        calls.Should().OnlyContain(c => (c.Instructions ?? "").EndsWith(MentorPromptBuilder.LeftRule, StringComparison.Ordinal),
+            "the protocol stays the last thing the specialist reads");
+        foreach (var call in calls)
+        {
+            var at = call.Instructions!.IndexOf(Notice, StringComparison.Ordinal);
+            at.Should().BeGreaterThanOrEqualTo(0, "the notice is still there");
+            at.Should().BeLessThan(call.Instructions.IndexOf(MentorPromptBuilder.LeftRule, StringComparison.Ordinal),
+                "before the protocol");
+            System.Text.RegularExpressions.Regex.Replace(call.Instructions, @"\s+", " ").Should().Contain(
+                "When a message asks for more than one thing, do yourself every part that one of your tools does",
+                "BUG-306: the specialist gets the notice of the coordinator, parts included");
+        }
     }
 
     [Fact]

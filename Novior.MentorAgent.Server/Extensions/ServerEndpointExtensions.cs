@@ -116,10 +116,18 @@ public static class ServerEndpointExtensions
             if (owners.IsAgUi(actionId))
                 return Results.NotFound();
 
-            // No recorded owner means no hub connection raised it — an SSE client, or an in-process
-            // Blazor Server host. There is nothing to compare, and failing closed would break HITL
-            // for both.
-            if (owners.ConnectionFor(actionId) is { } connectionId)
+            // BUG-314 — raised on an SSE request: the principal of that request is the owner, checked as a
+            // connection's is. Up to 1.8.0 nothing was recorded for SSE, and anyone with the action id answered it.
+            // The request holds its turn, so while the owner is recorded the turn can still be waiting.
+            if (owners.SseOwnerOf(actionId) is { } sseOwner)
+            {
+                if (OwnershipCheck(sseOwner, http) is { } refused)
+                    return refused;
+            }
+            // No recorded owner means neither a hub connection nor an SSE request raised it — an
+            // in-process Blazor Server host. There is nothing to compare, and failing closed would
+            // break HITL for it.
+            else if (owners.ConnectionFor(actionId) is { } connectionId)
             {
                 // The connection that raised it is gone, and its turn with it: the scope's end cancels
                 // the wait. Answered before that cancellation landed, the approval would still run.
@@ -472,8 +480,14 @@ public static class ServerEndpointExtensions
            && type.All(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '.');
 
     private static IResult? OwnershipCheck(IServiceProvider connectionScope, HttpContext http)
+        => OwnershipCheck(OwnerOf(connectionScope), http);
+
+    /// <summary>
+    /// The same check against the principal a confirmation was raised for, when it was not raised on a hub
+    /// connection: the principal of an SSE request (BUG-314).
+    /// </summary>
+    private static IResult? OwnershipCheck(ClaimsPrincipal? owner, HttpContext http)
     {
-        var owner = OwnerOf(connectionScope);
         if (owner?.Identity?.IsAuthenticated != true)
             return null;   // nothing to compare against
 

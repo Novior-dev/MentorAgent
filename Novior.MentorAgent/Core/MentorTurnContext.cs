@@ -90,10 +90,18 @@ internal sealed class MentorTurnContext
     /// </summary>
     internal MentorLanguage Language { get; private set; }
 
+    /// <summary>
+    /// #2298 — how many characters the user's message of this turn has, for <c>route_to_specialist</c>'s Debug line:
+    /// how much of it the coordinator handed over. A length, never the text. <see langword="null"/> when the turn was
+    /// not started with one.
+    /// </summary>
+    internal int? MessageLength { get; private set; }
+
     /// <summary>Starts a turn: a new id, and nothing left of the one before.</summary>
-    internal void BeginTurn(CancellationToken cancellation = default)
+    internal void BeginTurn(CancellationToken cancellation = default, int? messageLength = null)
     {
         TurnId = Guid.NewGuid().ToString("N");
+        MessageLength = messageLength;
         StopRequested = false;
         Cancellation = cancellation;
         OfferDecided = false;
@@ -107,7 +115,23 @@ internal sealed class MentorTurnContext
         RefusalCode = null;
         RefusalText = null;
         ExposedBy = null;
+        Volatile.Write(ref _readUntrustedContent, 0);
     }
+
+    /// <summary>
+    /// BUG-306 — how many times this turn has read content from a source the application does not control: a tool of an
+    /// MCP server it does not trust, an action declared to read such content, the answer of a remote agent. Counted with
+    /// <see cref="Options.MentorOptions.ConfirmWritesAfterUntrustedContent"/> on or off, and used for nothing but
+    /// <c>route_to_specialist</c>'s note: a specialist that read such content during a delegation may have been told
+    /// by it what to say it left. <see cref="ExposedBy"/>, which the confirmations read, is still set only with the
+    /// option on.
+    /// </summary>
+    internal int ReadUntrustedContent => Volatile.Read(ref _readUntrustedContent);
+
+    private int _readUntrustedContent;
+
+    /// <summary>BUG-306 — the turn has read content from a source the application does not control.</summary>
+    internal void NoteUntrustedRead() => Interlocked.Increment(ref _readUntrustedContent);
 
     /// <summary>
     /// Story 1788 — the first source the application does not control whose content the conversation has read: an MCP

@@ -159,11 +159,13 @@ public static class EndpointRouteBuilderExtensions
             throw new InvalidOperationException(NotRegistered("A2A", "AddMentorAgentA2A", "MapMentorAgentA2A"));
 
         // BUG-199: without MentorAgent's request handler in front of the SDK's, a task its caller cancels still ends
-        // Canceled, but the call in progress is stopped before anything says why and reads session-ended.
+        // Canceled, but the call in progress is stopped before anything says why and reads session-ended. BUG-322: and
+        // nothing keeps a caller to its own tasks.
         if (sp.GetService<A2A.IA2ARequestHandler>() is not MentorA2ARequestHandler)
             sp.GetService<ILoggerFactory>()?.CreateLogger("Novior.MentorAgent.Server").LogWarning(
-                "[MentorAgent:A2A] The A2A SDK's request handler could not be wrapped: a task the caller cancels still " +
-                "ends Canceled, but the call it stops reads session-ended instead of stop. Check the A2A.AspNetCore version.");
+                "[MentorAgent:A2A] The A2A SDK's request handler could not be wrapped: any caller of this endpoint can " +
+                "list, read and cancel the tasks of the others, and the call a cancel stops reads session-ended instead " +
+                "of stop. Check the A2A.AspNetCore version, and that the application registers no IA2ARequestHandler of its own.");
 
         var a2a = endpoints.MapA2A(path);
         configure?.Invoke(a2a);

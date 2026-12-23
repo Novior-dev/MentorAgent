@@ -32,7 +32,7 @@ namespace Novior.MentorAgent.Tests.Gating;
 [Trait("Rule", "policy.offered-to-agents")]
 public sealed class PolicyOfferTests
 {
-    private const string Notice = "Some other actions of this application are NOT available to this user on this turn";
+    private const string Notice = "Some other actions of this application are not available to this user on this turn";
     private const string SignIn = "add that signing in may make it available";
 
     /// <summary>A policy that does not offer <paramref name="leftOut"/> and allows every call, as the README's example.</summary>

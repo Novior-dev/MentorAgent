@@ -35,7 +35,7 @@ namespace Novior.MentorAgent.Tests.Pages;
 /// <c>QuickGrid</c> is found by its key, scrolling or with the page's filter, and an action clicked in it. Slice C — rows
 /// inside <c>data-mentor-exclude</c> are never read, and a WebAssembly client runs the hub's recipe in its page.
 /// </summary>
-public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper output)
+public sealed class RecipeBrowserTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
@@ -98,8 +98,15 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     /// How long the grid holds its rows after its first render: a virtualized grid that measures itself a round trip
     /// later, on a busy machine, made certain.
     /// </param>
+    /// <param name="still">
+    /// How long the runner served to this site waits for the page (its <c>STILL_MAX</c>), in place of 5 s: for a test whose
+    /// rows come from the server. Under the full suite's load a round trip can take longer than 5 s, and the test would then
+    /// tell how busy the machine is. A test of the 5 s themselves leaves it out,
+    /// and so does one that scrolls: a scroll that stops between two rows waits until the end.
+    /// </param>
     internal static async Task<Site> OpenAsync(MentorRecipe? recipe, string page = "form", IMentorRecipeSource? source = null,
-                                               TimeSpan? firstDraw = null, Action<Novior.MentorAgent.Options.MentorOptions>? configure = null)
+                                               TimeSpan? firstDraw = null, Action<Novior.MentorAgent.Options.MentorOptions>? configure = null,
+                                               TimeSpan? still = null)
     {
         var chat = new FakeChatClient();
         var observer = new RecordingActionObserver();
@@ -126,9 +133,11 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
         var blazor = Path.Combine(AppContext.BaseDirectory, "Interactive", "blazor.web.js");
         app.MapGet("/_framework/blazor.web.js", () => Results.File(blazor, "text/javascript"));
         var scripts = Path.Combine(RepoFiles.Root, "Novior.MentorAgent.Abstractions", "wwwroot", "js");
-        app.MapGet("/_content/Novior.MentorAgent.Abstractions/js/{name}", (string name) => name == "MentorRecipeRunner.js"
-            ? Results.File(Path.Combine(scripts, name), "text/javascript")
-            : Results.NotFound());
+        var waiting = still is { } cap ? RunnerWaiting(cap) : null;
+        app.MapGet("/_content/Novior.MentorAgent.Abstractions/js/{name}", (string name) => name != "MentorRecipeRunner.js"
+            ? Results.NotFound()
+            : waiting is not null ? Results.Text(waiting, "text/javascript")
+            : Results.File(Path.Combine(scripts, name), "text/javascript"));
         app.MapGet("/_content/Microsoft.AspNetCore.Components.QuickGrid/QuickGrid.razor.js",
             () => Results.File(Path.Combine(AppContext.BaseDirectory, "Interactive", "QuickGrid.razor.js"), "text/javascript"));
         app.MapRazorComponents<RecipeHostRoot>().AddInteractiveServerRenderMode();
@@ -166,6 +175,22 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
         }
 
         return new Site { App = app, Browser = browser, Chat = chat, Observer = observer, Run = run, Logs = logs };
+    }
+
+    /// <summary>
+    /// A wait no round trip reaches, however busy the machine, and shorter than the minute a circuit waits for its
+    /// JavaScript.
+    /// </summary>
+    internal static readonly TimeSpan LongStill = TimeSpan.FromSeconds(30);
+
+    /// <summary>The runner's module with <paramref name="still"/> as its <c>STILL_MAX</c>, and nothing else changed.</summary>
+    private static string RunnerWaiting(TimeSpan still)
+    {
+        var runner = File.ReadAllText(Path.Combine(RepoFiles.Root, RepoFiles.Abstractions, "wwwroot", "js", "MentorRecipeRunner.js"));
+        const string constant = @"const STILL_MAX = \d+;";
+        System.Text.RegularExpressions.Regex.Count(runner, constant).Should().Be(1, "the runner says once how long it waits");
+        return System.Text.RegularExpressions.Regex.Replace(runner, constant,
+            FormattableString.Invariant($"const STILL_MAX = {(int)still.TotalMilliseconds};"));
     }
 
     private static async Task<RecipeFormPage.Order> SavedAsync(Site site)
@@ -335,19 +360,15 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     {
         // 1639: the cause of the test above failing under load. The grid had not drawn its rows when the step began;
         // its rows came later than a quiet while, and were taken for the filter's answer: the row was then scrolled for.
-        var tried = await AnsweredAsync(async () =>
-        {
-            var opened = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
-            RecipeGridPage.FilterDelay[opened.Run] = 1000;
-            await opened.Browser.EvaluateAsync(
-                "window.scrolls = 0; document.getElementById('orders').addEventListener('scroll', () => window.scrolls++); true",
-                CancellationToken.None);
-            return opened;
-        }, site => RunWithRowsDrawnLateAsync(site, 280));
-        if (tried is not { } run) return;   // a server starved past the cap twice: the output says so
-        await using var site = run.Site;
+        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid", still: LongStill);
+        RecipeGridPage.FilterDelay[site.Run] = 1000;
+        await site.Browser.EvaluateAsync(
+            "window.scrolls = 0; document.getElementById('orders').addEventListener('scroll', () => window.scrolls++); true",
+            CancellationToken.None);
 
-        run.Outcome.Should().Be(new MentorRecipeOutcome(true, 2, null), "the rows the grid showed:\n" + run.Rows);
+        var (outcome, rows) = await RunWithRowsDrawnLateAsync(site, 280);
+
+        outcome.Should().Be(new MentorRecipeOutcome(true, 2, null), "the rows the grid showed:\n" + rows);
         (await OpenedAsync(site)).Should().Be(280);
         (await site.Browser.EvaluateAsync("window.scrolls", CancellationToken.None))
             .GetInt32().Should().Be(0, "the grid's own rows, drawn after the step began, are not the filter's answer: the runner waited for it");
@@ -357,24 +378,15 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     [Trait("Rule", "recipe.row")]
     public async Task After_a_grid_drew_its_rows_late_a_key_the_filter_does_not_find_ends_without_waiting_for_the_cap()
     {
-        var took = TimeSpan.Zero;
-        var tried = await AnsweredAsync(async () =>
-        {
-            var opened = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
-            RecipeGridPage.FilterDelay[opened.Run] = 1000;   // the answer after the rows drawn late
-            return opened;
-        }, async site =>
-        {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            var outcome = await RunWithRowsDrawnLateAsync(site, 999);
-            took = clock.Elapsed;
-            return outcome;
-        });
-        if (tried is not { } run) return;   // a server starved past the cap twice: the output says so
-        await using var site = run.Site;
+        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid", still: LongStill);
+        RecipeGridPage.FilterDelay[site.Run] = 1000;   // the answer after the rows drawn late
+        var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        run.Outcome.Should().Be(new MentorRecipeOutcome(false, 0, "no-row"), "the rows the grid showed:\n" + run.Rows);
-        took.Should().BeLessThan(TimeSpan.FromSeconds(4),
+        var (outcome, rows) = await RunWithRowsDrawnLateAsync(site, 999);
+
+        var took = clock.Elapsed;
+        outcome.Should().Be(new MentorRecipeOutcome(false, 0, "no-row"), "the rows the grid showed:\n" + rows);
+        took.Should().BeLessThan(LongStill,
             "the rows drawn late are those the filter's answer is compared with: an answer without the row ends the wait");
     }
 
@@ -406,28 +418,6 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
         took.Should().BeLessThan(TimeSpan.FromSeconds(4), "the step waited for the wait it was given, then answered");
     }
 
-    /// <summary>
-    /// BUG-310: opens a site with <paramref name="open"/> and runs <paramref name="run"/> on it, once more on a new site
-    /// when its page did not answer the filter within the step's 5 s ("no-answer": a server starved by the release gate's
-    /// load, which the runner now says). Null when that came twice: the case was not tried, and the test's output says
-    /// so. Otherwise the site, the outcome, and the rows the grid showed, for the failure messages.
-    /// </summary>
-    private async Task<(Site Site, MentorRecipeOutcome Outcome, string Rows)?> AnsweredAsync(Func<Task<Site>> open,
-        Func<Site, Task<MentorRecipeOutcome>> run)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            var site = await open();
-            await site.Browser.EvaluateAsync(WatchRows, CancellationToken.None);
-            var outcome = await run(site);
-            var rows = (await site.Browser.EvaluateAsync("window.__rows.join('\\n')", CancellationToken.None)).GetString() ?? "";
-            if (outcome.Reason != "no-answer") return (site, outcome, rows);
-            await site.DisposeAsync();
-            output.WriteLine($"Attempt {attempt}: the page did not answer the filter within 5 s, a starved server. The rows the grid showed:\n{rows}");
-            if (attempt == 2) return null;
-        }
-    }
-
     /// <summary>Notes, with the time, each change of the grid's rows: how many, how many with a key, the first and the last.</summary>
     private const string WatchRows = """
         window.__t0 = performance.now(); window.__rows = []; window.__last = '';
@@ -444,10 +434,12 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     /// <summary>
     /// Runs the order's recipe on a grid that shows no rows when the step begins, and draws them only once the step has
     /// read the rows it had and written the filter: the order of a virtualized grid measuring itself under load, made
-    /// certain. The filter's answer comes after the page's FilterDelay.
+    /// certain. The filter's answer comes after the page's FilterDelay. The outcome, and the rows the grid showed, for the
+    /// failure messages.
     /// </summary>
-    private static async Task<MentorRecipeOutcome> RunWithRowsDrawnLateAsync(Site site, int order)
+    private static async Task<(MentorRecipeOutcome Outcome, string Rows)> RunWithRowsDrawnLateAsync(Site site, int order)
     {
+        await site.Browser.EvaluateAsync(WatchRows, CancellationToken.None);
         await site.Browser.EvaluateAsync("document.getElementById('redraw').click(); true", CancellationToken.None);
         await UntilAsync(site, "[...document.querySelectorAll('#orders tbody tr')].filter(r => r.textContent.trim()).length === 0",
             "The grid kept its rows.");
@@ -457,12 +449,26 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
             CancellationToken.None);
         await UntilAsync(site, $"document.getElementById('filter').value === '{order}'", "The step did not write the filter.");
         await site.Browser.EvaluateAsync("document.getElementById('drawn').click(); true", CancellationToken.None);
-        return await run;
+        var outcome = await run;
+        return (outcome, (await site.Browser.EvaluateAsync("window.__rows.join('\\n')", CancellationToken.None)).GetString() ?? "");
     }
 
-    private static async Task UntilAsync(Site site, string condition, string failure)
+    /// <summary>
+    /// Starts one step in the page, by the runner's module itself, with a wait of a minute in place of 5 s: the rows it waits
+    /// for come when the test lets them, however long the server takes to draw them. <see cref="StepOutcomeAsync"/> reads
+    /// its outcome.
+    /// </summary>
+    private static Task StartStepAsync(Site site, string step) => site.Browser.EvaluateAsync(
+        "import(new URL('./_content/Novior.MentorAgent.Abstractions/js/MentorRecipeRunner.js', document.baseURI).href)"
+        + ".then(m => { window.stepOutcome = null; m.run([" + step + "], { still: 60000 })"
+        + ".then(o => { window.stepOutcome = `${o.done} ${o.step} ${o.reason}`; }); return true; })", CancellationToken.None);
+
+    private static async Task<string?> StepOutcomeAsync(Site site)
+        => (await site.Browser.EvaluateAsync("window.stepOutcome", CancellationToken.None)).GetString();
+
+    private static async Task UntilAsync(Site site, string condition, string failure, TimeSpan? within = null)
     {
-        var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var until = DateTime.UtcNow + (within ?? Wait);
         while (!(await site.Browser.EvaluateAsync(condition, CancellationToken.None)).GetBoolean())
         {
             if (DateTime.UtcNow > until) throw new TimeoutException(failure);
@@ -588,19 +594,21 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     {
         // BUG-252: begun before the virtualized grid had drawn a row, a step that reads the excluded side table too found
         // only its row, every one excluded, and answered "excluded" at once. Without a filter it now waits for a row it
-        // may read, at most the step's while, before it answers.
+        // may read, at most the step's while, before it answers. The rows come a round trip after #drawn, which under the full
+        // suite's load took longer than the 5 s the step waits: the step waits longer here.
         await using var site = await OpenAsync(Order(), "grid");
         await site.Browser.EvaluateAsync("document.getElementById('redraw').click(); true", CancellationToken.None);
         await UntilAsync(site, "[...document.querySelectorAll('#orders tbody tr')].filter(r => r.textContent.trim()).length === 0",
             "The grid kept its rows.");
-        var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
 
-        var run = runner.RunAsync([new("row", "#orders tbody tr, #side tr", "3", "td:nth-child(1)", "button.open")], CancellationToken.None);
+        await StartStepAsync(site,
+            "{ kind: 'row', selector: '#orders tbody tr, #side tr', value: '3', cell: 'td:nth-child(1)', target: 'button.open' }");
         await Task.Delay(1000);
-        run.IsCompleted.Should().BeFalse("the step waits for the grid's rows: the side table's alone are not every row");
+        (await StepOutcomeAsync(site)).Should().BeNull("the step waits for the grid's rows: the side table's alone are not every row");
         await site.Browser.EvaluateAsync("document.getElementById('drawn').click(); true", CancellationToken.None);
 
-        (await run).Should().Be(new MentorRecipeOutcome(true, 1, null));
+        await UntilAsync(site, "window.stepOutcome !== null", "The step did not answer.", TimeSpan.FromMinutes(1));
+        (await StepOutcomeAsync(site)).Should().Be("true 1 null");
         (await OpenedAsync(site)).Should().Be(3);
     }
 
@@ -619,17 +627,22 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
               const body = Array.from({ length: 10 }, () => '<tr class="placeholder"><td></td><td></td></tr>').join('');
               box.innerHTML = '<table><tbody>' + body + '</tbody></table>';
               document.body.appendChild(box);
-              setTimeout(() => {
-                box.querySelector('tbody').innerHTML = Array.from({ length: 60 }, (_, i) =>
-                  `<tr><td>${i + 1}</td><td><button class="open" onclick="this.dataset.clicked='yes'">Open</button></td></tr>`).join('');
-              }, 1000);
               return true;
             })()
             """, CancellationToken.None);
-        var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
 
-        (await runner.RunAsync([new("row", "#loading tbody tr", "45", "td:nth-child(1)", "button.open")], CancellationToken.None))
-            .Should().Be(new MentorRecipeOutcome(true, 1, null), "the placeholders are no row the step may read: it waits for the data");
+        await StartStepAsync(site,
+            "{ kind: 'row', selector: '#loading tbody tr', value: '45', cell: 'td:nth-child(1)', target: 'button.open' }");
+        await Task.Delay(1000);
+        (await StepOutcomeAsync(site)).Should().BeNull("the placeholders are no row the step may read: it waits for the data");
+        await site.Browser.EvaluateAsync("""
+            document.querySelector('#loading tbody').innerHTML = Array.from({ length: 60 }, (_, i) =>
+              `<tr><td>${i + 1}</td><td><button class="open" onclick="this.dataset.clicked='yes'">Open</button></td></tr>`).join('');
+            true
+            """, CancellationToken.None);
+
+        await UntilAsync(site, "window.stepOutcome !== null", "The step did not answer.", TimeSpan.FromMinutes(1));
+        (await StepOutcomeAsync(site)).Should().Be("true 1 null");
         (await site.Browser.EvaluateAsync("[...document.querySelectorAll('#loading button')].findIndex(b => b.dataset.clicked === 'yes') + 1",
             CancellationToken.None)).GetInt32().Should().Be(45);
     }
@@ -638,15 +651,15 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     [Trait("Rule", "recipe.row")]
     public async Task A_key_the_filter_does_not_find_ends_once_the_rows_changed_without_waiting_for_the_cap()
     {
-        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
+        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid", still: LongStill);
         var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
         (await runner.RunAsync(MentorRecipeRegistry.Steps(OpenOrder(filter: "#filter"), new Dictionary<string, object?> { ["order"] = 999 }),
             CancellationToken.None)).Should().Be(new MentorRecipeOutcome(false, 0, "no-row"));
 
-        clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4),
-            "an answer of the page that holds no such row ends the wait, the 5 s cap is for a page that never answers");
+        clock.Elapsed.Should().BeLessThan(LongStill,
+            "an answer of the page that holds no such row ends the wait, the cap is for a page that never answers");
         RecipeGridPage.Opened.ContainsKey(site.Run).Should().BeFalse();
     }
 
@@ -654,7 +667,7 @@ public sealed class RecipeBrowserTests(Xunit.Abstractions.ITestOutputHelper outp
     [Trait("Rule", "recipe.row")]
     public async Task A_row_step_with_the_pages_filter_uses_it_before_scrolling()
     {
-        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid");
+        await using var site = await OpenAsync(OpenOrder(filter: "#filter"), "grid", still: LongStill);
         var runner = site.Circuit.GetRequiredService<IMentorRecipeRunner>();
 
         (await runner.RunAsync(MentorRecipeRegistry.Steps(OpenOrder(filter: "#filter"), new Dictionary<string, object?> { ["order"] = 280 }),

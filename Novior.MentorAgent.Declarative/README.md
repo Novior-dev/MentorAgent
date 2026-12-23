@@ -500,9 +500,9 @@ actually need substitution.
 
 That is a fair price for file-based authoring and pure overhead for everyone else, so it stays out of the `Novior.MentorAgent` core package. Installing this one is an explicit decision to pay it.
 
-The team files are read with **YamlDotNet 18.1.0** (MIT), its node model only, which brings no dependency of its own.
+The team files are read with **YamlDotNet 18.1.2** (MIT), its node model only, which brings no dependency of its own.
 An application that references an older YamlDotNet itself gets NuGet's downgrade error (NU1605) until it references
-18.1.0 or later.
+18.1.2 or later.
 
 The reference is `Microsoft.Agents.AI.Declarative` **1.28.0-rc1**, on the same 1.28 line as `Microsoft.Agents.AI` 1.28.0 in the core package, so adding it does not move the rest of the library onto a different Agent Framework version. The declarative package is still a prerelease upstream.
 

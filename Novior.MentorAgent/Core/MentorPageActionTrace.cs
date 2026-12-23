@@ -9,7 +9,8 @@ namespace Novior.MentorAgent.Core;
 /// <summary>
 /// Story 1288, slice C — the names of the UI actions the pages declared since the application started, one registration
 /// per page, for <see cref="MentorActionCatalog.GetRegistrations"/>. Every page context of the process writes here
-/// (<see cref="MentorPageContext"/>: a Blazor Server or MAUI Hybrid page, and on the hub the client's snapshot), so the
+/// (<see cref="MentorPageContext"/>: a Blazor Server or MAUI Hybrid page, on the hub the client's snapshot, and on the
+/// AG-UI endpoint the tools of a front end, story 1790), so the
 /// bridge builds its catalogue per page, not per session.
 ///
 /// <para>
@@ -44,38 +45,7 @@ internal sealed class MentorPageActionTrace(ILogger<MentorPageActionTrace>? logg
 
         lock (_lock)
         {
-            if (!IsPageName(pageName))
-            {
-                // page.name-shape: there is no registration to write the rejection in. The name is not logged: it
-                // comes from the browser.
-                if (!_warnedPageName)
-                {
-                    _warnedPageName = true;
-                    logger?.LogWarning(
-                        "[MentorAgent] page.name-shape: a page declared UI actions without a name, or with a name the trace does not take (1 to {Max} characters, not white space only, no control or format character). Its actions are offered to the model, but not listed in IMentorActionCatalog.GetRegistrations(). This is written once.",
-                        MentorPageActionLimits.MaxPageNameLength);
-                }
-                return;
-            }
-
-            if (!_pages.TryGetValue(pageName!, out var page))
-            {
-                if (_order.Count >= MentorPageActionLimits.MaxPages)
-                {
-                    if (!_warnedPageLimit)
-                    {
-                        _warnedPageLimit = true;
-                        logger?.LogWarning(
-                            "[MentorAgent] page.limit: the trace of the pages' UI actions already lists {Max} pages; the pages that come after are not listed in IMentorActionCatalog.GetRegistrations(). Their actions are still offered to the model. This is written once.",
-                            MentorPageActionLimits.MaxPages);
-                    }
-                    return;
-                }
-
-                page = new PageTrace(pageName!);
-                _pages[page.Name] = page;
-                _order.Add(page);
-            }
+            if (PageOf(pageName) is not { } page) return;
 
             if (page.Known.Contains(actionName)) return;
 
@@ -90,6 +60,55 @@ internal sealed class MentorPageActionTrace(ILogger<MentorPageActionTrace>? logg
                 page.Revision = ++_revision;
             }
         }
+    }
+
+    /// <summary>
+    /// Story 1790 — writes down that the page <paramref name="pageName"/> declared <paramref name="actionName"/> and that
+    /// <paramref name="rule"/> left it out: a front end's tool the AG-UI endpoint does not take as an action, or one whose
+    /// name the turn already offers (<c>agui.tool-name-taken</c>). True only when the rejection is new, so that its caller
+    /// says it once.
+    /// </summary>
+    internal bool Reject(string? pageName, string actionName, string rule)
+    {
+        lock (_lock)
+            return PageOf(pageName) is { } page && Reject(page, actionName, rule);
+    }
+
+    /// <summary>The page's trace, made the first time the page is seen; null for a page the trace does not take.</summary>
+    private PageTrace? PageOf(string? pageName)
+    {
+        if (!IsPageName(pageName))
+        {
+            // page.name-shape: there is no registration to write the rejection in. The name is not logged: it
+            // comes from the browser.
+            if (!_warnedPageName)
+            {
+                _warnedPageName = true;
+                logger?.LogWarning(
+                    "[MentorAgent] page.name-shape: a page declared UI actions without a name, or with a name the trace does not take (1 to {Max} characters, not white space only, no control or format character). Its actions are offered to the model, but not listed in IMentorActionCatalog.GetRegistrations(). This is written once.",
+                    MentorPageActionLimits.MaxPageNameLength);
+            }
+            return null;
+        }
+
+        if (_pages.TryGetValue(pageName!, out var page)) return page;
+
+        if (_order.Count >= MentorPageActionLimits.MaxPages)
+        {
+            if (!_warnedPageLimit)
+            {
+                _warnedPageLimit = true;
+                logger?.LogWarning(
+                    "[MentorAgent] page.limit: the trace of the pages' UI actions already lists {Max} pages; the pages that come after are not listed in IMentorActionCatalog.GetRegistrations(). Their actions are still offered to the model. This is written once.",
+                    MentorPageActionLimits.MaxPages);
+            }
+            return null;
+        }
+
+        page = new PageTrace(pageName!);
+        _pages[page.Name] = page;
+        _order.Add(page);
+        return page;
     }
 
     /// <summary>One registration per page, in the order the pages were first seen.</summary>
@@ -110,15 +129,16 @@ internal sealed class MentorPageActionTrace(ILogger<MentorPageActionTrace>? logg
         }
     }
 
-    private void Reject(PageTrace page, string actionName, string rule)
+    private bool Reject(PageTrace page, string actionName, string rule)
     {
-        if (page.Rejected.Count >= MentorPageActionLimits.MaxRejectedPerPage) return;
+        if (page.Rejected.Count >= MentorPageActionLimits.MaxRejectedPerPage) return false;
 
         var name = Printable(actionName, MentorPageActionLimits.MaxActionNameLength);
-        if (page.Rejected.Any(r => r.Rule == rule && string.Equals(r.Name, name, StringComparison.Ordinal))) return;
+        if (page.Rejected.Any(r => r.Rule == rule && string.Equals(r.Name, name, StringComparison.Ordinal))) return false;
 
         page.Rejected.Add(new MentorActionRejection { Name = name, Rule = rule });
         page.Revision = ++_revision;
+        return true;
     }
 
     /// <summary>page.name-shape: <c>^[A-Za-z0-9_-]{1,64}$</c>, a model's tool name.</summary>

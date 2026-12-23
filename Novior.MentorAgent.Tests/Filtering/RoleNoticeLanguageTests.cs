@@ -32,8 +32,8 @@ public sealed class RoleNoticeLanguageTests
     private const string Heading = "## Action status for THIS request — MANDATORY, overrides the capability list above";
 
     // Stretches of each text, on one line: the texts wrap.
-    private const string EnglishBody = "Some other actions of this application are NOT available to this user on this turn";
-    private const string ItalianBody = "Altre azioni di questa applicazione NON sono disponibili per questo utente in questo turno";
+    private const string EnglishBody = "Some other actions of this application are not available to this user on this turn";
+    private const string ItalianBody = "Altre azioni di questa applicazione non sono disponibili per questo utente in questo turno";
     private const string EnglishSignIn = "add that signing in may make it available";
     private const string ItalianSignIn = "con l'accesso potrebbe diventare disponibile";
     private const string EnglishFollowUp = "does not make such an action available";
@@ -112,7 +112,7 @@ public sealed class RoleNoticeLanguageTests
     }
 
     [Fact]
-    public async Task In_english_the_notice_of_before_is_kept_byte_for_byte_and_the_follow_up_comes_after_it()
+    public async Task In_english_the_notice_is_kept_byte_for_byte_and_the_follow_up_comes_after_it()
     {
         await using var host = MentorHostFixture.Create(o => o.MemoryAutoCapture = false);
         host.Chat!.Say("I cannot do that here.").Say("Please sign in.");
@@ -125,7 +125,7 @@ public sealed class RoleNoticeLanguageTests
         var calls = CoordinatorCalls(host.Chat);
         Lf(LastSection(calls[0])).Should().Be(
             Lf(EnglishPromptGolden.RoleNotice) + "\n" + Lf(EnglishFollowUpText),
-            "the measures of BUG-200 belong to the English notice: it stays as it was, and the follow-up comes after it");
+            "the English notice is the one of BUG-306, byte for byte, and the follow-up comes after it");
         Lf(LastSection(calls[1])).Should().Be(
             Lf(EnglishPromptGolden.RoleNotice) + "\n" + Lf(EnglishPromptGolden.RoleNoticeSignIn) + "\n" + Lf(EnglishFollowUpText),
             "with the sentence for a user who is not signed in where it was");

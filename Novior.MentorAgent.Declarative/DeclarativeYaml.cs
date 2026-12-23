@@ -33,6 +33,15 @@ internal static class DeclarativeYaml
     internal static async Task<T> CreateAsync<T>(string yaml, Func<string, CancellationToken, Task<T>> create,
         CancellationToken ct, Func<T, int>? toolsMade = null)
     {
+        try
+        {
+            SafeYaml.Check(yaml);
+        }
+        catch (RefusedYamlException ex)
+        {
+            throw new InvalidOperationException($"line {ex.Start.Line}, column {ex.Start.Column}: {ex.Message}", ex);
+        }
+
         var listed = toolsMade is null ? null : ToolsListed(yaml);
         var made = 0;
         bool Whole(T agent)
@@ -89,10 +98,10 @@ internal static class DeclarativeYaml
     /// <summary>The entries of the definition's <c>tools</c>; null when YamlDotNet cannot read it as one document.</summary>
     internal static IReadOnlyList<ToolEntry>? ToolsListed(string yaml)
     {
-        var stream = new YamlStream();
+        YamlStream stream;
         try
         {
-            stream.Load(new StringReader(yaml));
+            stream = SafeYaml.Load(yaml);
         }
         catch (YamlException)
         {
@@ -113,23 +122,25 @@ internal static class DeclarativeYaml
     /// </summary>
     internal static string? Rewrite(string yaml)
     {
-        var stream = new YamlStream();
+        YamlStream stream;
+        List<YamlNode> nodes;
         try
         {
-            stream.Load(new StringReader(yaml));
+            stream = SafeYaml.Load(yaml);
+            if (stream.Documents.Count != 1) return null;
+            nodes = [.. stream.Documents[0].AllNodes];   // refuses nodes too deep, through aliases
         }
         catch (YamlException)
         {
             return null;
         }
-        if (stream.Documents.Count != 1) return null;
 
-        foreach (var scalar in stream.Documents[0].AllNodes.OfType<YamlScalarNode>())
+        foreach (var scalar in nodes.OfType<YamlScalarNode>())
             if (scalar.Style == ScalarStyle.Folded)
                 scalar.Style = ScalarStyle.Literal;   // the same value: the folding was done when it was read
 
         // A mapping has no order: kind first, where the factory's reader looks for it (BUG-244).
-        foreach (var map in stream.Documents[0].AllNodes.OfType<YamlMappingNode>().ToList())
+        foreach (var map in nodes.OfType<YamlMappingNode>())
         {
             var kind = new YamlScalarNode("kind");
             if (!map.Children.TryGetValue(kind, out var value) || map.Children.First().Key.Equals(kind)) continue;

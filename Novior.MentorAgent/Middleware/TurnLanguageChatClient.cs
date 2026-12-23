@@ -106,9 +106,7 @@ internal sealed class TurnLanguageChatClient : DelegatingChatClient
                 "{Language}. Something before MentorAgent's client changed the start of the instructions.",
                 _agent, language, language, language);
 
-        copy.Instructions = string.IsNullOrEmpty(instructions)
-            ? FallbackLine(language)
-            : instructions + "\n" + FallbackLine(language);
+        copy.Instructions = MentorPromptBuilder.AppendKeepingLeftRuleLast(instructions, FallbackLine(language), "\n");
         return copy;
     }
 }

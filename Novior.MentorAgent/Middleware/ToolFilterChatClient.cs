@@ -101,6 +101,13 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     internal const string ForcedCallKey = "mentoragent.forced-call";
 
     /// <summary>
+    /// BUG-306 — what a forced read's request says about the tools the next requests of the turn declare: given those
+    /// tools, the sentence, or null for none. The forced request declares the reads alone, and the model planned the
+    /// turn without the action the message also asked for.
+    /// </summary>
+    private readonly Func<IEnumerable<AITool>, string?>? _toolsAfterRead;
+
+    /// <summary>
     /// The confirmation-gated actions the current turn's first call was required to call, or null. Read by the
     /// coordinator's auto-approval rules, which answer no for them (<c>MentorOrchestrator.NeverForForcedCalls</c>):
     /// a required call is always shown to a person. Cleared by every new message, kept through the turn's
@@ -224,8 +231,10 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
         string? navigationTool = null,
         Func<string, Core.RequestShape, CancellationToken, Task<Core.RequestKind?>>? classify = null,
         IReadOnlySet<string>? forcedCompanionTools = null,
-        Func<bool>? requiredChoiceRefused = null) : base(innerClient)
+        Func<bool>? requiredChoiceRefused = null,
+        Func<IEnumerable<AITool>, string?>? toolsAfterRead = null) : base(innerClient)
     {
+        _toolsAfterRead = toolsAfterRead;
         _isZeroMatchEligible = isZeroMatchEligible;
         _isForcibleRead      = isForcibleRead;
         _isForcibleAction    = isForcibleAction;
@@ -544,6 +553,7 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
             // their answers, and a required call could be satisfied by calling the stopped action again — the
             // banner the user stopped would come back. That turn runs as it would without the options.
             List<AITool>? forced = null;
+            var forcedRead = false;
             if (_classify is not null && leftOpen is null)
             {
                 List<AIFunction> reads = _isForcibleRead is null
@@ -586,6 +596,7 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
                     if (kind == Core.RequestKind.Lookup && reads.Count > 0)
                     {
                         forced = [.. reads, .. companions];
+                        forcedRead = true;
                         what = "asks for a record value — the first call must read";
                     }
                     else if (kind == Core.RequestKind.Action && actions.Count > 0)
@@ -703,12 +714,15 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
             // three groups are printed next to each other and made to add up.
             _logger.LogDebug(
                 "[MentorAgent] Tool filtering: {Kept}/{Total} tools sent ({Core} core + {Matched}/{Candidates} " +
-                "matched + {Hosted}/{HostedTotal} hosted, minScore={Min}).",
+                "matched + {Hosted}/{HostedTotal} hosted, minScore={Min}); {Selection}.",
                 filtered.Count, total, alwaysKeep.Count, matched.Count, candidates.Count,
-                hostedMatched.Count, hosted.Count, _minScore);
+                hostedMatched.Count, hosted.Count, _minScore,
+                _logger.IsEnabled(LogLevel.Debug) ? Selection(ranked, matched) : string.Empty);
 
+            // BUG-306 — a forced read declares the reads alone: the model is told which of its tools come back after it.
+            var afterRead = forcedRead ? _toolsAfterRead?.Invoke(filtered.Where(t => !forced!.Contains(t))) : null;
             return forced is not null
-                ? Forced(options!, forced, _turnHostedNotice, _requiredChoice.Allowed())
+                ? Forced(options!, forced, JoinNotices(_turnHostedNotice, afterRead), _requiredChoice.Allowed())
                 : CloneWithTools(options!, filtered, _turnHostedNotice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -811,6 +825,22 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     private float Score(ReadOnlySpan<float> query, string key)
         => _toolEmbeddings.TryGetValue(key, out var e) ? Cosine(query, e.Span) : 0f;
 
+    /// <summary>
+    /// #2298 — the selection for the Debug summary: each action sent with its score, and the best-ranked action left
+    /// out with its own, so a missing action can be told from one the model did not call. Names and scores only,
+    /// never the message: <c>matched: a 0.512, b 0.433; best left out: c 0.301</c>.
+    /// </summary>
+    internal static string Selection(IReadOnlyList<(AIFunction Tool, float Score)> ranked, IReadOnlyCollection<AIFunction> matched)
+    {
+        static string Of(float score) => score.ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+        var sent = matched.Count == 0
+            ? "none"
+            : string.Join(", ", matched.Select(f =>
+                ranked.FirstOrDefault(x => ReferenceEquals(x.Tool, f)) is { Tool: not null } r ? f.Name + " " + Of(r.Score) : f.Name));
+        var left = ranked.FirstOrDefault(x => !matched.Contains(x.Tool));
+        return $"matched: {sent}; best left out: {(left.Tool is null ? "none" : left.Tool.Name + " " + Of(left.Score))}";
+    }
+
     /// <summary>The best score of the whole message and of each of its sentences (BUG-306).</summary>
     private float Score(ReadOnlyMemory<float> query, IReadOnlyList<ReadOnlyMemory<float>> sentences, string key)
     {
@@ -911,6 +941,36 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
     }
 
     /// <summary>
+    /// BUG-306 — of the application's actions offered to the coordinator in this turn, the one closest to
+    /// <paramref name="text"/>, the part of the request a specialist said it left; <see langword="null"/> when the turn
+    /// offered none, or the text cannot be embedded. The cosine only ranks: the note names it as the closest, and the
+    /// model decides whether it does that part (the rule of BUG-099). One embedding, and only when a specialist left
+    /// something.
+    /// </summary>
+    internal async Task<string?> ClosestOfTurnAsync(string text, IReadOnlySet<string> exclude, CancellationToken ct)
+    {
+        if (_turnToolNames is not { Count: > 0 } turnNames || string.IsNullOrWhiteSpace(text)) return null;
+
+        var offered = turnNames.Where(n => _filterableNames.Contains(n) && !exclude.Contains(n)).ToList();
+        if (offered.Count == 0) return null;
+
+        try
+        {
+            var query = (await _embeddings.GenerateAsync([text], cancellationToken: ct))[0].Vector;
+            var (name, score) = offered
+                .Select(n => (Name: n, Score: Score(query.Span, n)))
+                .OrderByDescending(s => s.Score)
+                .First();
+            return score > 0f ? name : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            Fault(ex, "[MentorAgent] Tool filtering could not embed what a specialist left — the note names no tool.");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Copies the options and swaps the tool list.
     ///
     /// <para>
@@ -935,11 +995,16 @@ internal sealed class ToolFilterChatClient : DelegatingChatClient
         clone.Tools = tools;
 
         if (!string.IsNullOrEmpty(notice))
-            clone.Instructions = string.IsNullOrEmpty(clone.Instructions)
-                ? notice
-                : clone.Instructions + "\n\n" + notice;
+            clone.Instructions = MentorPromptBuilder.AppendKeepingLeftRuleLast(clone.Instructions, notice);
 
         return clone;
+    }
+
+    /// <summary>The notices of one request, in order, a blank line between them; null for none.</summary>
+    internal static string? JoinNotices(params string?[] notices)
+    {
+        var some = notices.Where(n => !string.IsNullOrEmpty(n)).ToList();
+        return some.Count == 0 ? null : string.Join("\n\n", some);
     }
 
     protected override void Dispose(bool disposing)
